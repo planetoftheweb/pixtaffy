@@ -1195,6 +1195,7 @@ const App: React.FC = () => {
 
   const handleLogout = async () => {
     setStartupIdentityPending(true);
+    setHasMemberHint(false);
     setIsAuthResolved(false);
     setAccountRecoveryIssue(null);
     setAccountRecoveryDismissed(false);

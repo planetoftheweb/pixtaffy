@@ -557,7 +557,7 @@ test('logout observer ordering starts guest initialization only once and swallow
   const execute = (body, bindings) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));
 
   for (const outcome of ['guest', 'member', 'retry']) {
-    const state = { isAuthResolved: true, isMemberResolving: false, startupIdentityPending: false, user: { id: 'mock-member', preferences: {} } };
+    const state = { hasMemberHint: true, isAuthResolved: true, isMemberResolving: false, startupIdentityPending: false, user: { id: 'mock-member', preferences: {} } };
     let callbacks;
     let timeout;
     let finishLogout;
@@ -577,7 +577,8 @@ test('logout observer ordering starts guest initialization only once and swallow
       setAccountRecoveryIssue: value => { recovery = value; },
       setAuthRetryNonce: update => { retryNonce = update(retryNonce); },
       setAccountRecoveryDismissed() {}, setStartupIssue() {}, setStartupIssueDismissed() {},
-      setIsMemberHydrating() {}, setHasMemberHint() {}, setHistory() {}, setIsUserMenuOpen() {},
+      setHasMemberHint: value => { state.hasMemberHint = value; },
+      setIsMemberHydrating() {}, setHistory() {}, setIsUserMenuOpen() {},
       readToolbarSelection: () => null,
       historyService: { getFromLocal: () => [] },
       performance: { now: () => 0 }, console: { info() {}, error() {}, warn() {} },
@@ -613,12 +614,14 @@ test('logout observer ordering starts guest initialization only once and swallow
 
     const pendingLogout = execute(logout, bindings);
     renderGuest();
+    assert.equal(shouldShowStartupGate(state.hasMemberHint, state.isAuthResolved), false, 'logout keeps the studio mounted while identity is blocked');
     if (outcome === 'guest') {
       callbacks[0](null);
       renderGuest();
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(anonymousCalls, 0, 'old null observer cannot initialize a guest before the retry');
       assert.equal(state.isAuthResolved, false, 'the released old gate cannot reopen the logout gate');
+      assert.equal(shouldShowStartupGate(state.hasMemberHint, state.isAuthResolved), false, 'the old null callback does not show the startup splash');
     }
     assert.equal(retryNonce, 0);
     finishLogout();
@@ -670,6 +673,7 @@ test('mock logout clears stale recovery and restarts bounded identity checking w
     startupUserRef: { current: state.user }, startupMemberRef: { current: true },
     setStartupIdentityPending: value => { state.pending = value; },
     setIsAuthResolved: value => { state.resolved = value; },
+    setHasMemberHint() {},
     setAccountRecoveryIssue: value => { state.recovery = value; },
     setAccountRecoveryDismissed: value => { state.dismissed = value; },
     authService: { logout: () => {
