@@ -185,3 +185,102 @@ test('every auth retry refreshes the member hint before resolving the session', 
   assert.match(attempt, /const hasMemberHint = hasSavedMemberHint\(\);\s*setHasMemberHint\(hasMemberHint\);/);
   assert.ok(attempt.indexOf('hasSavedMemberHint()') < attempt.indexOf('shouldResolveMemberSession(hasMemberHint, false)'));
 });
+
+test('guest warning excludes members, resolution and dismissal and clears on success', async () => {
+  const { shouldShowGuestCreditsIssue } = await import('../utils/startupGate.ts');
+  const guest = { hasUser: false, memberIdentified: false, isMemberResolving: false, dismissed: false, issue: 'failed' };
+  assert.equal(shouldShowGuestCreditsIssue(guest), true);
+  for (const key of ['hasUser', 'memberIdentified', 'isMemberResolving', 'dismissed']) {
+    assert.equal(shouldShowGuestCreditsIssue({ ...guest, [key]: true }), false, key);
+  }
+  assert.equal(shouldShowGuestCreditsIssue({ ...guest, issue: null }), false);
+});
+
+test('startup handles asynchronous recovery, retry, member hydration errors and late stale errors', async () => {
+  const { transpile } = await import('typescript');
+  const helpers = await import('../utils/startupGate.ts');
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const body = app.slice(app.indexOf('    let active = true;\n    let gateReleased = false;'), app.indexOf('\n  }, [authRetryNonce]);'));
+  const compiled = transpile(body, { target: 9, module: 0 });
+  const run = (hint = false, member = null) => {
+    const state = { issue: null, dismissed: false, history: 'cloud', user: member, resolving: false };
+    let callbacks;
+    let timeout;
+    const bindings = {
+      startupMemberRef: { current: false }, startupUserRef: { current: member },
+      performance: { now: () => 0 }, console: { info() {}, error() {} }, authRetryNonce: 0,
+      hasSavedMemberHint: () => hint, shouldResolveMemberSession: helpers.shouldResolveMemberSession,
+      STARTUP_GATE_TIMEOUT_MS: 1500,
+      window: { setTimeout: fn => { timeout = fn; return 1; }, clearTimeout() {} },
+      setHasMemberHint() {}, setIsAuthResolved() {}, setIsMemberResolving(value) { state.resolving = value; }, setIsMemberHydrating() {}, setError() {},
+      setStartupIssue: value => { state.issue = value; }, setStartupIssueDismissed: value => { state.dismissed = value; },
+      setHistory: value => { state.history = value; }, setUser: value => { state.user = value; },
+      historyService: { getFromLocal: () => 'local' },
+      readToolbarSelection: () => null,
+      authService: { onAuthStateChange: (...args) => { callbacks = args; return () => {}; } },
+    };
+    const cleanup = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
+    return { state, callbacks, timeout: () => timeout(), cleanup };
+  };
+  const guest = run();
+  guest.timeout();
+  assert.match(guest.state.issue, /saved session/);
+  await Promise.resolve();
+  guest.callbacks[0](null);
+  assert.equal(guest.state.issue, null, 'delayed guest success clears timeout');
+  guest.callbacks[1](Error('stale'));
+  assert.equal(guest.state.issue, null, 'late error cannot undo success');
+  guest.cleanup();
+  const retry = run();
+  retry.callbacks[1](Error('guest failure'));
+  assert.ok(retry.state.issue, 'new failure after retry is visible');
+  retry.callbacks[0](null);
+  assert.equal(retry.state.issue, null, 'retry success clears warning');
+  const member = run(false, { id: 'member' });
+  member.timeout();
+  member.callbacks[1](Error('late observer error'));
+  assert.equal(member.state.history, 'cloud');
+  assert.equal(member.state.issue, null);
+  const identified = run();
+  identified.callbacks[2]();
+  identified.callbacks[3](Error('profile hydration failed'));
+  identified.callbacks[1](Error('late observer error'));
+  assert.equal(identified.state.issue, null);
+  assert.equal(identified.state.history, 'cloud');
+  assert.equal(identified.state.resolving, false, 'late errors cannot restart member resolution');
+  const returning = run(true);
+  returning.timeout();
+  assert.equal(returning.state.history, 'cloud');
+  assert.equal(returning.state.issue, null);
+});
+
+test('auth observer routes mocked member profile rejection separately from guest and observer errors', async () => {
+  const { transpile } = await import('typescript');
+  const service = readFileSync(new URL('../services/authService.ts', import.meta.url), 'utf8');
+  const observer = service.slice(service.indexOf("    console.info('[Startup] Firebase Auth observer: subscribed');"), service.lastIndexOf('\n  }\n};'));
+  let notify;
+  let observerError;
+  let identified = 0;
+  let guestErrors = 0;
+  let memberErrors = 0;
+  const bindings = {
+    console: { info() {}, error() {} }, auth: {},
+    onAuthStateChanged: (_auth, next, error) => { notify = next; observerError = error; return () => {}; },
+    writeMemberHint() {}, resetKeyStorageMode() {},
+    onMemberIdentified: () => { identified++; },
+    onMemberError: () => { memberErrors++; }, onError: () => { guestErrors++; },
+    window: { setTimeout: resolve => { resolve(); return 0; } },
+    performance: { now: () => 0 },
+    ensureUserDocument: async () => { throw Error('mock profile failure'); },
+    callback() {}, transformUser() {},
+  };
+  new Function(...Object.keys(bindings), transpile(observer, { target: 9, module: 0 }))(...Object.values(bindings));
+  await notify({ uid: 'mock-member', isAnonymous: false });
+  assert.equal(identified, 1);
+  assert.equal(memberErrors, 1);
+  assert.equal(guestErrors, 0);
+  observerError(Error('mock observer failure'));
+  assert.equal(guestErrors, 1);
+  await notify(null);
+  assert.equal(memberErrors, 1);
+});

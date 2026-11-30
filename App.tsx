@@ -1,5 +1,5 @@
 import { normalizeLegacyModelId, normalizeLegacyOpenRouterModels } from './utils/legacyModelNormalizer';
-import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate } from './utils/startupGate';
+import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate, shouldShowGuestCreditsIssue } from './utils/startupGate';
 import { FOCUS_RING } from './utils/focusRing';
 import { isKnownPath, navigate, usePathname } from './utils/routes';
 import { shouldAutoCollapseGenerationPanel } from './utils/generationPanel';
@@ -499,6 +499,8 @@ const App: React.FC = () => {
   const [isMemberResolving, setIsMemberResolving] = useState(() => shouldResolveMemberSession(hasMemberHint, false));
   const [isAuthResolved, setIsAuthResolved] = useState(false);
   const [isMemberHydrating, setIsMemberHydrating] = useState(false);
+  const startupMemberRef = useRef(false);
+  const [startupIssueDismissed, setStartupIssueDismissed] = useState(false);
   const [startupIssue, setStartupIssue] = useState<string | null>(null);
   const [authRetryNonce, setAuthRetryNonce] = useState(0);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -907,9 +909,17 @@ const App: React.FC = () => {
   // Restore user session on page load. Only the Firebase Auth observer belongs
   // to the startup gate. Account history synchronization starts after identity
   // settles and never delays the public page or releases the gate itself.
+  const startupUserRef = useRef(user);
+  startupUserRef.current = user;
+  useEffect(() => {
+    if (user) setStartupIssue(null);
+  }, [user]);
+
   useEffect(() => {
     let active = true;
     let gateReleased = false;
+    let sessionEstablished = false;
+    startupMemberRef.current = !!startupUserRef.current;
     const gateStartedAt = performance.now();
     const hasMemberHint = hasSavedMemberHint();
     setHasMemberHint(hasMemberHint);
@@ -917,6 +927,7 @@ const App: React.FC = () => {
     setIsAuthResolved(false);
     setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
     setStartupIssue(null);
+    setStartupIssueDismissed(false);
     console.info(`[Startup] Auth gate attempt ${authRetryNonce + 1}: started`);
 
     const releaseGate = (reason: string) => {
@@ -930,13 +941,17 @@ const App: React.FC = () => {
     const timeoutId = window.setTimeout(() => {
       if (!active || gateReleased) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
-      setHistory(historyService.getFromLocal());
-      setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
+        setHistory(historyService.getFromLocal());
+        setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      }
       releaseGate('timeout');
     }, STARTUP_GATE_TIMEOUT_MS);
 
     const unsubscribe = authService.onAuthStateChange((restoredUser) => {
       if (!active) return;
+      sessionEstablished = true;
+      startupMemberRef.current = !!restoredUser;
       setIsMemberResolving(false);
       if (restoredUser) {
         // The account preference is the source of truth for the model. The
@@ -1003,14 +1018,26 @@ const App: React.FC = () => {
     }, (authError) => {
       if (!active) return;
       console.error('[Startup] Auth gate failed:', authError);
+      if (sessionEstablished || startupMemberRef.current || startupUserRef.current) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
-      setHistory(historyService.getFromLocal());
-      setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
+        setHistory(historyService.getFromLocal());
+        setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      }
       releaseGate('error fallback');
     }, () => {
       if (!active) return;
+      startupMemberRef.current = true;
+      setStartupIssue(null);
       setIsMemberResolving(true);
       releaseGate('member identified');
+    }, () => {
+      if (!active) return;
+      setIsMemberResolving(false);
+      setIsMemberHydrating(false);
+      setStartupIssue(null);
+      setError('Your account was identified, but your profile could not be loaded. Try again shortly.');
+      releaseGate('member profile error');
     });
 
     return () => {
@@ -1113,6 +1140,9 @@ const App: React.FC = () => {
   );
 
   const handleLoginSuccess = async (loggedInUser: User) => {
+    startupUserRef.current = loggedInUser;
+    startupMemberRef.current = true;
+    setStartupIssue(null);
     setUser(loggedInUser);
     // Resources are loaded via the useEffect([user?.id]) hook now
     
@@ -4238,7 +4268,7 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      {startupIssue && (
+      {shouldShowGuestCreditsIssue({ hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed, issue: startupIssue }) && (
         <section
           role="alert"
           className="mx-3 mt-3 flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-sm dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-100 sm:mx-6 sm:flex-row sm:items-center sm:justify-between"
@@ -4256,6 +4286,15 @@ const App: React.FC = () => {
             className={`inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-amber-500 text-[#0d1117] px-4 py-2 text-sm font-black hover:bg-amber-400 ${FOCUS_RING}`}
           >
             <RefreshCw size={16} /> Try again
+          </button>
+          <button
+            type="button"
+            aria-label="Dismiss guest credits warning"
+            onClick={() => setStartupIssueDismissed(true)}
+            className={`relative inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg hover:bg-amber-500/20 ${FOCUS_RING}`}
+          >
+            <X size={18} />
+            <Tip text="Dismiss" />
           </button>
         </section>
       )}

@@ -765,6 +765,7 @@ export const authService = {
     callback: (user: User | null) => void,
     onError?: (error: unknown) => void,
     onMemberIdentified?: () => void,
+    onMemberError?: (error: unknown) => void,
   ) => {
     console.info('[Startup] Firebase Auth observer: subscribed');
     return onAuthStateChanged(auth, async (user) => {
@@ -785,7 +786,8 @@ export const authService = {
         }
       } catch (error) {
         console.error('[Startup] Auth profile hydration failed:', error);
-        onError?.(error);
+        if (user && !user.isAnonymous) onMemberError?.(error);
+        else onError?.(error);
       }
     }, (error) => {
       console.error('[Startup] Firebase Auth observer failed:', error);

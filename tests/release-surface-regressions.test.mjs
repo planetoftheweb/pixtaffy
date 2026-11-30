@@ -531,3 +531,14 @@ test('dist scanner rejects token and other secret values without disclosing them
   assert.match(agent, /selectedModel === NANO_BANANA_2_MODEL \|\| selectedModel === NANO_BANANA_2_UI_MODEL/);
   assert.match(agent, /return \[NANO_BANANA_2_MODEL, NANO_BANANA_PRO_MODEL\]/);
 });
+
+test('guest warning has an accessible dismiss target and member errors use a separate route', () => {
+  const banner = appSource.slice(appSource.indexOf('{shouldShowGuestCreditsIssue('), appSource.indexOf('{pathname ===', appSource.indexOf('{shouldShowGuestCreditsIssue(')));
+  assert.match(banner, /hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed/);
+  assert.match(banner, /aria-label="Dismiss guest credits warning"/);
+  assert.match(banner, /onClick=\{\(\) => setStartupIssueDismissed\(true\)\}/);
+  assert.match(banner, /min-h-\[44px\] min-w-\[44px\]/);
+  assert.match(banner, /<Tip text="Dismiss"/);
+  assert.match(authServiceSource, /if \(user && !user.isAnonymous\) onMemberError\?\.\(error\);\s*else onError\?\.\(error\);/);
+  assert.equal((appSource.match(/if \(!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished\)/g) || []).length, 2);
+});
