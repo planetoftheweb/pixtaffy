@@ -1193,15 +1193,17 @@ const App: React.FC = () => {
     setHistory(updatedHistory);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     setStartupIdentityPending(true);
     setAccountRecoveryIssue(null);
     setAccountRecoveryDismissed(false);
     startupUserRef.current = null;
     startupMemberRef.current = false;
-    authService.logout();
+    const logout = authService.logout();
     setUser(null);
     setIsUserMenuOpen(false);
+    await logout;
+    setAuthRetryNonce(nonce => nonce + 1);
     // Resources will reload defaults via useEffect([user?.id]) -> user is null
   };
 

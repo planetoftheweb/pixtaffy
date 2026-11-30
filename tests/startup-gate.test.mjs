@@ -546,7 +546,7 @@ test('Generate reports loading without a warning and restores dismissed real fai
   }
 });
 
-test('mock logout clears retained account recovery before hiding the user and waits for confirmed identity', async () => {
+test('mock logout clears stale recovery and restarts bounded identity checking when sign-out fails silently', async () => {
   const { transpile } = await import('typescript');
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
   assert.match(app, /accountRecoveryIssue && !user && !accountRecoveryDismissed/);
@@ -555,21 +555,50 @@ test('mock logout clears retained account recovery before hiding the user and wa
   assert.match(logout, /startupUserRef.current = null;\s*startupMemberRef.current = false;/);
   const state = { recovery: 'stale account timeout', dismissed: true, pending: false, user: { id: 'mock-member' } };
   let mockLogoutCalls = 0;
+  let finishLogout;
+  let retryNonce = 0;
   const bindings = {
     startupUserRef: { current: state.user }, startupMemberRef: { current: true },
     setStartupIdentityPending: value => { state.pending = value; },
     setAccountRecoveryIssue: value => { state.recovery = value; },
     setAccountRecoveryDismissed: value => { state.dismissed = value; },
-    authService: { logout: () => { mockLogoutCalls++; } },
+    authService: { logout: () => {
+      mockLogoutCalls++;
+      // The service catches sign-out errors and resolves without an observer callback.
+      return new Promise(resolve => { finishLogout = resolve; });
+    } },
+    setAuthRetryNonce: update => { retryNonce = update(retryNonce); },
     setUser: value => {
       assert.equal(state.recovery, null, 'stale warning is cleared before the avatar disappears');
       state.user = value;
     },
     setIsUserMenuOpen() {},
   };
-  new Function(...Object.keys(bindings), transpile(logout + '\nhandleLogout();', { target: 9, module: 0 }))(...Object.values(bindings));
+  const pendingLogout = new Function(...Object.keys(bindings), transpile(logout + '\nreturn handleLogout();', { target: 9, module: 0 }))(...Object.values(bindings));
   assert.deepEqual(state, { recovery: null, dismissed: false, pending: true, user: null });
   assert.equal(bindings.startupUserRef.current, null);
   assert.equal(bindings.startupMemberRef.current, false);
   assert.equal(mockLogoutCalls, 1, 'only the local mock is invoked');
+  assert.equal(retryNonce, 0, 'identity stays blocked until logout settles');
+  finishLogout();
+  await pendingLogout;
+  assert.equal(retryNonce, 1, 'a swallowed sign-out failure restarts the bounded startup effect');
+
+  const helpers = await import('../utils/startupGate.ts');
+  const body = app.slice(app.indexOf('    let active = true;\n    let gateReleased = false;'), app.indexOf('\n  }, [authRetryNonce]);'));
+  let timeout;
+  const startupBindings = {
+    ...bindings,
+    performance: { now: () => 0 }, console: { info() {} }, authRetryNonce: retryNonce,
+    hasSavedMemberHint: () => true, shouldResolveMemberSession: helpers.shouldResolveMemberSession,
+    STARTUP_GATE_TIMEOUT_MS: 1500,
+    window: { setTimeout: fn => { timeout = fn; return 1; }, clearTimeout() {} },
+    setHasMemberHint() {}, setIsAuthResolved() {}, setIsMemberResolving() {},
+    setStartupIssue() {}, setStartupIssueDismissed() {},
+    authService: { onAuthStateChange: () => () => {} },
+  };
+  new Function(...Object.keys(startupBindings), transpile(body, { target: 9, module: 0 }))(...Object.values(startupBindings));
+  timeout();
+  assert.match(state.recovery, /saved account session/, 'missing observer callback exposes a usable retry warning');
+  assert.equal(state.pending, true, 'unconfirmed identity still blocks guest initialization');
 });
