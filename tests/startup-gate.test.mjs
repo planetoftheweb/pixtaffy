@@ -202,8 +202,8 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
   const body = app.slice(app.indexOf('    let active = true;\n    let gateReleased = false;'), app.indexOf('\n  }, [authRetryNonce]);'));
   const compiled = transpile(body, { target: 9, module: 0 });
-  const run = (hint = false, member = null) => {
-    const state = { issue: null, dismissed: false, history: 'cloud', user: member, resolving: false };
+  const run = (hint = false, member = null, previous = {}) => {
+    const state = { issue: null, dismissed: false, history: 'cloud', user: member, resolving: false, ...previous };
     let callbacks;
     let timeout;
     const bindings = {
@@ -236,6 +236,34 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
   assert.ok(retry.state.issue, 'new failure after retry is visible');
   retry.callbacks[0](null);
   assert.equal(retry.state.issue, null, 'retry success clears warning');
+  const dismissed = run();
+  dismissed.callbacks[1](Error('guest failure'));
+  dismissed.state.dismissed = true;
+  dismissed.callbacks[1](Error('same attempt failure'));
+  assert.equal(helpers.shouldShowGuestCreditsIssue({
+    hasUser: false, memberIdentified: false, isMemberResolving: false,
+    dismissed: dismissed.state.dismissed, issue: dismissed.state.issue,
+  }), false, 'repeated errors in a dismissed attempt stay hidden');
+  dismissed.cleanup();
+  const nextAttempt = run(false, null, dismissed.state);
+  assert.equal(nextAttempt.state.dismissed, false, 'retry resets dismissal');
+  assert.equal(nextAttempt.state.issue, null, 'retry clears the previous issue immediately');
+  const retiredState = { ...dismissed.state };
+  dismissed.callbacks[1](Error('previous subscription failure'));
+  dismissed.callbacks[0](null);
+  assert.deepEqual(dismissed.state, retiredState, 'inactive success and error callbacks leave state unchanged');
+  nextAttempt.callbacks[1](Error('new attempt failure'));
+  assert.equal(helpers.shouldShowGuestCreditsIssue({
+    hasUser: false, memberIdentified: false, isMemberResolving: false,
+    dismissed: nextAttempt.state.dismissed, issue: nextAttempt.state.issue,
+  }), true, 'a new failure after retry is visible again');
+  nextAttempt.callbacks[0](null);
+  assert.equal(nextAttempt.state.issue, null, 'asynchronous retry recovery clears the new issue');
+  const recoveredMember = run();
+  recoveredMember.callbacks[1](Error('guest observer failure'));
+  recoveredMember.callbacks[0]({ id: 'mock-member', preferences: {} });
+  assert.equal(recoveredMember.state.user.id, 'mock-member');
+  assert.equal(recoveredMember.state.issue, null, 'a later member session clears the guest warning');
   const member = run(false, { id: 'member' });
   member.timeout();
   member.callbacks[1](Error('late observer error'));
