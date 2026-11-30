@@ -546,6 +546,115 @@ test('Generate reports loading without a warning and restores dismissed real fai
   }
 });
 
+test('logout observer ordering starts guest initialization only once and swallowed failure recovers', async () => {
+  const { transpile } = await import('typescript');
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const compile = body => transpile(body, { target: 9, module: 0 });
+  const startup = compile(app.slice(app.indexOf('    let active = true;\n    let gateReleased = false;'), app.indexOf('\n  }, [authRetryNonce]);')));
+  const guestStart = app.indexOf('    if (!isAuthResolved || isMemberResolving');
+  const guest = compile(app.slice(guestStart, app.indexOf('\n  }, [', guestStart)));
+  const logout = compile(app.slice(app.indexOf('  const handleLogout ='), app.indexOf('  // Grouped context')) + '\nreturn handleLogout();');
+  const execute = (body, bindings) => new Function(...Object.keys(bindings), body)(...Object.values(bindings));
+
+  for (const outcome of ['guest', 'member', 'retry']) {
+    const state = { isAuthResolved: true, isMemberResolving: false, startupIdentityPending: false, user: { id: 'mock-member', preferences: {} } };
+    let callbacks;
+    let timeout;
+    let finishLogout;
+    let finishAnonymous;
+    let anonymousCalls = 0;
+    let signInCalls = 0;
+    let retryNonce = 0;
+    let recovery = null;
+    let guestCleanup;
+    let previousDeps;
+    const bindings = {
+      startupUserRef: { current: state.user }, startupMemberRef: { current: true },
+      setStartupIdentityPending: value => { state.startupIdentityPending = value; },
+      setIsAuthResolved: value => { state.isAuthResolved = value; },
+      setIsMemberResolving: value => { state.isMemberResolving = value; },
+      setUser: value => { state.user = value; },
+      setAccountRecoveryIssue: value => { recovery = value; },
+      setAuthRetryNonce: update => { retryNonce = update(retryNonce); },
+      setAccountRecoveryDismissed() {}, setStartupIssue() {}, setStartupIssueDismissed() {},
+      setIsMemberHydrating() {}, setHasMemberHint() {}, setHistory() {}, setIsUserMenuOpen() {},
+      readToolbarSelection: () => null,
+      historyService: { getFromLocal: () => [] },
+      performance: { now: () => 0 }, console: { info() {}, error() {}, warn() {} },
+      hasSavedMemberHint: () => outcome !== 'guest', shouldResolveMemberSession,
+      STARTUP_GATE_TIMEOUT_MS,
+      window: { setTimeout: fn => { timeout = fn; return 1; }, clearTimeout() {} },
+      authService: {
+        onAuthStateChange: (...handlers) => { callbacks = handlers; return () => {}; },
+        logout: () => new Promise(resolve => { finishLogout = resolve; }),
+        ensureAnonymousSession: async () => {
+          anonymousCalls++;
+          await Promise.resolve();
+          signInCalls++;
+          return new Promise(resolve => { finishAnonymous = resolve; });
+        },
+      },
+      billingService: { getGuestCreditState: async () => ({ balanceMilliCredits: 0 }) },
+      setGuestBalanceMilliCredits() {},
+    };
+    const renderGuest = () => {
+      bindings.startupUserRef.current = state.user;
+      const deps = JSON.stringify([state.isAuthResolved, state.isMemberResolving, state.user?.id, state.startupIdentityPending]);
+      if (deps === previousDeps) return;
+      previousDeps = deps;
+      guestCleanup?.();
+      guestCleanup = execute(guest, { ...bindings, ...state, welcomeMode: false });
+    };
+    const startAttempt = () => execute(startup, { ...bindings, authRetryNonce: retryNonce });
+    const oldCleanup = startAttempt();
+    callbacks[0](state.user);
+    renderGuest();
+    assert.equal(state.isAuthResolved, true, 'the old subscription has already released its gate');
+
+    const pendingLogout = execute(logout, bindings);
+    renderGuest();
+    if (outcome === 'guest') {
+      callbacks[0](null);
+      renderGuest();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(anonymousCalls, 0, 'old null observer cannot initialize a guest before the retry');
+      assert.equal(state.isAuthResolved, false, 'the released old gate cannot reopen the logout gate');
+    }
+    assert.equal(retryNonce, 0);
+    finishLogout();
+    await pendingLogout;
+    assert.equal(retryNonce, 1, 'success and swallowed failure both start a fresh subscription');
+    // React runs the earlier guest effect before the startup effect on this render.
+    renderGuest();
+    oldCleanup();
+    const freshCleanup = startAttempt();
+    renderGuest();
+    if (outcome === 'guest') callbacks[0](null);
+    else if (outcome === 'member') callbacks[0]({ id: 'mock-member', preferences: {} });
+    else timeout();
+    renderGuest();
+    await new Promise(resolve => setImmediate(resolve));
+    if (outcome === 'guest') {
+      assert.equal(anonymousCalls, 1, 'successful logout initializes exactly one guest session');
+      assert.equal(signInCalls, 1, 'only one mocked anonymous sign-in is in flight');
+      finishAnonymous();
+      await new Promise(resolve => setImmediate(resolve));
+    } else {
+      assert.equal(anonymousCalls, 0, 'swallowed failure cannot initialize an unconfirmed guest');
+      assert.equal(signInCalls, 0);
+      if (outcome === 'member') {
+        assert.equal(state.user.id, 'mock-member', 'a failed logout can recover the existing member');
+        assert.equal(recovery, null);
+      } else {
+        assert.match(recovery, /saved account session/, 'a missing observer exposes retry UI');
+        assert.equal(state.startupIdentityPending, true);
+      }
+    }
+    guestCleanup?.();
+    freshCleanup();
+  }
+});
+
 test('mock logout clears stale recovery and restarts bounded identity checking when sign-out fails silently', async () => {
   const { transpile } = await import('typescript');
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
@@ -553,13 +662,14 @@ test('mock logout clears stale recovery and restarts bounded identity checking w
   const logout = app.slice(app.indexOf('  const handleLogout ='), app.indexOf('  // Grouped context'));
   assert.ok(logout.indexOf('setStartupIdentityPending(true)') < logout.indexOf('setUser(null)'));
   assert.match(logout, /startupUserRef.current = null;\s*startupMemberRef.current = false;/);
-  const state = { recovery: 'stale account timeout', dismissed: true, pending: false, user: { id: 'mock-member' } };
+  const state = { recovery: 'stale account timeout', dismissed: true, pending: false, resolved: true, user: { id: 'mock-member' } };
   let mockLogoutCalls = 0;
   let finishLogout;
   let retryNonce = 0;
   const bindings = {
     startupUserRef: { current: state.user }, startupMemberRef: { current: true },
     setStartupIdentityPending: value => { state.pending = value; },
+    setIsAuthResolved: value => { state.resolved = value; },
     setAccountRecoveryIssue: value => { state.recovery = value; },
     setAccountRecoveryDismissed: value => { state.dismissed = value; },
     authService: { logout: () => {
@@ -575,7 +685,7 @@ test('mock logout clears stale recovery and restarts bounded identity checking w
     setIsUserMenuOpen() {},
   };
   const pendingLogout = new Function(...Object.keys(bindings), transpile(logout + '\nreturn handleLogout();', { target: 9, module: 0 }))(...Object.values(bindings));
-  assert.deepEqual(state, { recovery: null, dismissed: false, pending: true, user: null });
+  assert.deepEqual(state, { recovery: null, dismissed: false, pending: true, resolved: false, user: null });
   assert.equal(bindings.startupUserRef.current, null);
   assert.equal(bindings.startupMemberRef.current, false);
   assert.equal(mockLogoutCalls, 1, 'only the local mock is invoked');
