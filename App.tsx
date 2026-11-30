@@ -501,6 +501,8 @@ const App: React.FC = () => {
   const [isMemberHydrating, setIsMemberHydrating] = useState(false);
   const startupMemberRef = useRef(false);
   const [startupIssueDismissed, setStartupIssueDismissed] = useState(false);
+  const [startupIdentityPending, setStartupIdentityPending] = useState(true);
+  const [accountRecoveryIssue, setAccountRecoveryIssue] = useState<string | null>(null);
   const [startupIssue, setStartupIssue] = useState<string | null>(null);
   const [authRetryNonce, setAuthRetryNonce] = useState(0);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -577,12 +579,15 @@ const App: React.FC = () => {
   const [hasHydratedToolbarState, setHasHydratedToolbarState] = useState(false);
 
   useEffect(() => {
-    if (!isAuthResolved || isMemberResolving || user || welcomeMode) return;
+    if (!isAuthResolved || isMemberResolving || user || welcomeMode || startupIdentityPending) return;
     let cancelled = false;
     void authService.ensureAnonymousSession()
-      .then(() => billingService.getGuestCreditState())
+      .then(() => {
+        if (cancelled || startupMemberRef.current || startupUserRef.current) return null;
+        return billingService.getGuestCreditState();
+      })
       .then((state) => {
-        if (!cancelled) setGuestBalanceMilliCredits(state.balanceMilliCredits);
+        if (!cancelled && state) setGuestBalanceMilliCredits(state.balanceMilliCredits);
       })
       .catch((guestCreditError) => {
         console.warn('[App] Guest credit balance unavailable:', guestCreditError);
@@ -590,7 +595,7 @@ const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthResolved, isMemberResolving, user?.id, welcomeMode]);
+  }, [isAuthResolved, isMemberResolving, user?.id, welcomeMode, startupIdentityPending]);
 
   const [currentGeneration, setCurrentGeneration] = useState<Generation | null>(null);
   const [history, setHistory] = useState<Generation[]>([]);
@@ -912,7 +917,10 @@ const App: React.FC = () => {
   const startupUserRef = useRef(user);
   startupUserRef.current = user;
   useEffect(() => {
-    if (user) setStartupIssue(null);
+    if (user) {
+      setStartupIssue(null);
+      setAccountRecoveryIssue(null);
+    }
   }, [user]);
 
   useEffect(() => {
@@ -924,6 +932,8 @@ const App: React.FC = () => {
     const hasMemberHint = hasSavedMemberHint();
     setHasMemberHint(hasMemberHint);
 
+    setStartupIdentityPending(true);
+    setAccountRecoveryIssue(null);
     setIsAuthResolved(false);
     setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
     setStartupIssue(null);
@@ -941,6 +951,9 @@ const App: React.FC = () => {
     const timeoutId = window.setTimeout(() => {
       if (!active || gateReleased) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
+      if (hasMemberHint || startupMemberRef.current || startupUserRef.current) {
+        setAccountRecoveryIssue("Your saved account session could not be restored. Try again to load your studio.");
+      }
       if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
         setHistory(historyService.getFromLocal());
         setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
@@ -951,6 +964,8 @@ const App: React.FC = () => {
     const unsubscribe = authService.onAuthStateChange((restoredUser) => {
       if (!active) return;
       sessionEstablished = true;
+      setStartupIdentityPending(false);
+      setAccountRecoveryIssue(null);
       startupMemberRef.current = !!restoredUser;
       setIsMemberResolving(false);
       if (restoredUser) {
@@ -1020,6 +1035,9 @@ const App: React.FC = () => {
       console.error('[Startup] Auth gate failed:', authError);
       if (sessionEstablished || startupMemberRef.current || startupUserRef.current) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
+      if (hasMemberHint || startupMemberRef.current || startupUserRef.current) {
+        setAccountRecoveryIssue("Your saved account session could not be restored. Try again to load your studio.");
+      }
       if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
         setHistory(historyService.getFromLocal());
         setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
@@ -1033,10 +1051,10 @@ const App: React.FC = () => {
       releaseGate('member identified');
     }, () => {
       if (!active) return;
-      setIsMemberResolving(false);
+      setIsMemberResolving(true);
       setIsMemberHydrating(false);
       setStartupIssue(null);
-      setError('Your account was identified, but your profile could not be loaded. Try again shortly.');
+      setAccountRecoveryIssue('Your account session is valid, but your profile could not be loaded. Try again to load your studio.');
       releaseGate('member profile error');
     });
 
@@ -1142,6 +1160,8 @@ const App: React.FC = () => {
   const handleLoginSuccess = async (loggedInUser: User) => {
     startupUserRef.current = loggedInUser;
     startupMemberRef.current = true;
+    setStartupIdentityPending(false);
+    setAccountRecoveryIssue(null);
     setStartupIssue(null);
     setUser(loggedInUser);
     // Resources are loaded via the useEffect([user?.id]) hook now
@@ -1430,7 +1450,8 @@ const App: React.FC = () => {
     if (!isStudioRoute) return;
     // The sentinel can stay visible while a preview docks at scroll zero.
     // Recover from explicit upward navigation even without an intersection change.
-    const recoverAtTop = (target: EventTarget | null) => {
+    const recoverAtTop = (target: EventTarget | null, fromScroll = false) => {
+      if (fromScroll && Date.now() < toolbarCollapseIgnoreUntilRef.current) return;
       if (window.scrollY > 8 || !isToolbarCollapsed) return;
       if (isProgrammaticScrollRef.current || isToolbarTextInputFocused()) return;
       if (toolbarUserPinnedRef.current === 'collapsed') return;
@@ -1443,18 +1464,28 @@ const App: React.FC = () => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
       if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable], [role="dialog"]')) return;
-      if (['Home', 'PageUp', 'ArrowUp'].includes(event.key)) recoverAtTop(event.target);
+      if (['Home', 'PageUp'].includes(event.key)) recoverAtTop(event.target);
+    };
+    const isPageTouch = (target: EventTarget | null) => {
+      let element = target instanceof Element ? target : null;
+      if (element?.closest('[data-toolbar-region], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], input, textarea, select, [contenteditable]')) return false;
+      while (element && element !== document.body && element !== document.documentElement) {
+        const style = window.getComputedStyle(element);
+        if (/(auto|scroll|overlay)/.test(style.overflowY) && element.scrollHeight > element.clientHeight) return false;
+        element = element.parentElement;
+      }
+      return true;
     };
     let touchStartY: number | null = null;
     const onTouchStart = (event: TouchEvent) => {
-      touchStartY = event.touches.length === 1 ? event.touches[0].clientY : null;
+      touchStartY = event.touches.length === 1 && isPageTouch(event.target) ? event.touches[0].clientY : null;
     };
     const onTouchMove = (event: TouchEvent) => {
-      if (touchStartY === null || event.touches.length !== 1) return;
+      if (touchStartY === null || event.touches.length !== 1 || !isPageTouch(event.target)) return;
       if (event.touches[0].clientY - touchStartY > 8) recoverAtTop(event.target);
     };
     const onScroll = () => {
-      if (toolbarAutoUndockEnabledRef.current) recoverAtTop(null);
+      if (toolbarAutoUndockEnabledRef.current) recoverAtTop(null, true);
     };
     const onWheel = (e: WheelEvent) => {
       if (window.scrollY > 8) return; // only act at the very top
@@ -1948,6 +1979,9 @@ const App: React.FC = () => {
       writePreferStudioFlag();
 
       if (!user) {
+        if (startupIdentityPending || isMemberResolving || startupMemberRef.current) {
+          throw new Error('Your session is still being checked. Try again once your account session is ready.');
+        }
         const guestModelCost = SITE_FUNDED_MODEL_MILLICREDITS[selectedModel];
         if (!guestModelCost) throw new Error('Choose a model available with PixTaffy guest credits.');
         if (guestBalanceMilliCredits < guestModelCost) {
@@ -4306,7 +4340,7 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      {shouldShowGuestCreditsIssue({ hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed, issue: startupIssue }) && (
+      {((accountRecoveryIssue && !startupIssueDismissed) || shouldShowGuestCreditsIssue({ hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed, issue: startupIssue })) && (
         <section
           role="alert"
           className="mx-3 mt-3 flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-sm dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-100 sm:mx-6 sm:flex-row sm:items-center sm:justify-between"
@@ -4314,8 +4348,8 @@ const App: React.FC = () => {
           <div className="flex min-w-0 items-start gap-3">
             <AlertCircle size={19} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" />
             <div>
-              <p className="text-sm font-black">Guest credits are temporarily unavailable</p>
-              <p className="mt-0.5 text-sm leading-6">{startupIssue}</p>
+              <p className="text-sm font-black">{accountRecoveryIssue ? 'Account session needs attention' : 'Guest credits are temporarily unavailable'}</p>
+              <p className="mt-0.5 text-sm leading-6">{accountRecoveryIssue || startupIssue}</p>
             </div>
           </div>
           <button
@@ -4327,7 +4361,7 @@ const App: React.FC = () => {
           </button>
           <button
             type="button"
-            aria-label="Dismiss guest credits warning"
+            aria-label={accountRecoveryIssue ? "Dismiss account session warning" : "Dismiss guest credits warning"}
             onClick={() => setStartupIssueDismissed(true)}
             className={`relative inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg hover:bg-amber-500/20 ${FOCUS_RING}`}
           >

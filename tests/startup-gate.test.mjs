@@ -100,7 +100,7 @@ test('stored Firebase members keep resolving after the splash timeout without st
   assert.equal(shouldResolveMemberSession(true, true), false);
   assert.equal(shouldResolveMemberSession(false, false), false);
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
-  assert.match(app, /if \(!isAuthResolved \|\| isMemberResolving \|\| user \|\| welcomeMode\) return;/);
+  assert.match(app, /if \(!isAuthResolved \|\| isMemberResolving \|\| user \|\| welcomeMode \|\| startupIdentityPending\) return;/);
   const timeout = app.slice(app.indexOf('const timeoutId = window.setTimeout'), app.indexOf('const unsubscribe = authService.onAuthStateChange'));
   assert.match(timeout, /setIsMemberResolving\(shouldResolveMemberSession\(hasMemberHint, false\)\)/);
   assert.doesNotMatch(timeout, /setUser\(null\)/);
@@ -212,6 +212,8 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
       hasSavedMemberHint: () => hint, shouldResolveMemberSession: helpers.shouldResolveMemberSession,
       STARTUP_GATE_TIMEOUT_MS: 1500,
       window: { setTimeout: fn => { timeout = fn; return 1; }, clearTimeout() {} },
+      setStartupIdentityPending: value => { state.pending = value; },
+      setAccountRecoveryIssue: value => { state.recovery = value; },
       setHasMemberHint() {}, setIsAuthResolved() {}, setIsMemberResolving(value) { state.resolving = value; }, setIsMemberHydrating() {}, setError() {},
       setStartupIssue: value => { state.issue = value; }, setStartupIssueDismissed: value => { state.dismissed = value; },
       setHistory: value => { state.history = value; }, setUser: value => { state.user = value; },
@@ -275,11 +277,25 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
   identified.callbacks[1](Error('late observer error'));
   assert.equal(identified.state.issue, null);
   assert.equal(identified.state.history, 'cloud');
-  assert.equal(identified.state.resolving, false, 'late errors cannot restart member resolution');
+  assert.equal(identified.state.resolving, true, 'profile rejection keeps guest credit probes blocked');
+  assert.equal(identified.state.pending, true);
+  assert.match(identified.state.recovery, /profile could not be loaded/);
   const returning = run(true);
   returning.timeout();
   assert.equal(returning.state.history, 'cloud');
   assert.equal(returning.state.issue, null);
+  assert.match(returning.state.recovery, /saved account session/);
+  assert.equal(returning.state.pending, true, 'stale hints cannot start a guest probe');
+  returning.callbacks[1](Error('restoration failed'));
+  assert.match(returning.state.recovery, /saved account session/);
+  returning.callbacks[0](null);
+  assert.equal(returning.state.recovery, null);
+  assert.equal(returning.state.pending, false, 'confirmed guest identity enables guest credits');
+  const retried = run(true, null, identified.state);
+  assert.equal(retried.state.recovery, null, 'retry clears account recovery');
+  retried.callbacks[0]({ id: 'mock-member', preferences: {} });
+  assert.equal(retried.state.pending, false);
+  assert.equal(retried.state.recovery, null);
 });
 
 test('auth observer routes mocked member profile rejection separately from guest and observer errors', async () => {
@@ -357,8 +373,10 @@ test('keyboard and touch recover a docked toolbar at scroll zero without an inte
   let collapsed = true;
   let typing = false;
   const bindings = {
+    Element: class { closest() { return null; } },
+    document: { body: {}, documentElement: {} },
     isStudioRoute: true, isToolbarCollapsed: true,
-    window: { scrollY: 0, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
+    window: { getComputedStyle: () => ({ overflowY: 'auto' }), scrollY: 0, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
     toolbarUserPinnedRef: { current: null }, toolbarAutoUndockEnabledRef: { current: false },
     toolbarCollapseIgnoreUntilRef: { current: 0 }, isProgrammaticScrollRef: { current: false },
     isToolbarTextInputFocused: () => typing,
@@ -366,14 +384,16 @@ test('keyboard and touch recover a docked toolbar at scroll zero without an inte
   };
   const cleanup = new Function(...Object.keys(bindings), transpile(body, { target: 9, module: 0 }))(...Object.values(bindings));
   assert.equal(typeof listeners.get('keydown'), 'function', 'Home must work even when scrollY stays zero');
-  const target = { closest: () => null };
+  const target = new bindings.Element();
   const key = { key: 'Home', target, defaultPrevented: false };
-  for (const name of ['Home', 'PageUp', 'ArrowUp']) {
+  for (const name of ['Home', 'PageUp']) {
     collapsed = true;
     listeners.get('keydown')({ ...key, key: name });
     assert.equal(collapsed, false, name);
   }
   collapsed = true;
+  listeners.get('keydown')({ ...key, key: 'ArrowUp' });
+  assert.equal(collapsed, true, 'ArrowUp remains available for Mark cycling');
   typing = true;
   listeners.get('keydown')(key);
   assert.equal(collapsed, true, 'typing keeps its keyboard behavior');
@@ -406,7 +426,69 @@ test('keyboard and touch recover a docked toolbar at scroll zero without an inte
   collapsed = true;
   bindings.toolbarAutoUndockEnabledRef.current = true;
   listeners.get('scroll')();
+  assert.equal(collapsed, true, 'collapse height clamp cannot bypass the suppression window');
+  listeners.get('keydown')(key);
+  assert.equal(collapsed, false, 'explicit Home bypasses collapse suppression');
+  collapsed = true;
+  bindings.toolbarCollapseIgnoreUntilRef.current = 0;
+  listeners.get('scroll')();
   assert.equal(collapsed, false, 'returning to top also recovers without an intersection change');
+  for (const role of ['dialog', 'menu', 'listbox', 'toolbar']) {
+    collapsed = true;
+    const overlay = new bindings.Element();
+    overlay.closest = () => ({ role });
+    listeners.get('touchstart')({ target: overlay, touches: [{ clientY: 200 }] });
+    listeners.get('touchmove')({ target: overlay, touches: [{ clientY: 240 }] });
+    assert.equal(collapsed, true, role + ' touch leaves background docked');
+  }
+  collapsed = true;
+  const nested = new bindings.Element();
+  nested.scrollHeight = 500;
+  nested.clientHeight = 100;
+  listeners.get('touchstart')({ target: nested, touches: [{ clientY: 200 }] });
+  listeners.get('touchmove')({ target: nested, touches: [{ clientY: 240 }] });
+  assert.equal(collapsed, true, 'nested scrolling leaves background docked');
   cleanup();
   assert.equal(listeners.size, 0, 'all recovery listeners are removed');
+});
+
+test('guest credit effect blocks unresolved identity, profile failure and in-flight member restoration', async () => {
+  const { transpile } = await import('typescript');
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const guestGeneration = app.slice(app.indexOf('      if (!user) {\n        if (startupIdentityPending'), app.indexOf('        const guestModelCost'));
+  assert.match(guestGeneration, /startupIdentityPending \|\| isMemberResolving \|\| startupMemberRef.current/);
+  assert.match(guestGeneration, /throw new Error/);
+  const start = app.indexOf('    if (!isAuthResolved || isMemberResolving');
+  const body = app.slice(start, app.indexOf('\n  }, [', start));
+  const compiled = transpile(body, { target: 9, module: 0 });
+  let anonymousCalls = 0;
+  let creditCalls = 0;
+  let finish;
+  const bindings = {
+    isAuthResolved: true, isMemberResolving: false, user: null, welcomeMode: false,
+    startupIdentityPending: true,
+    startupMemberRef: { current: false }, startupUserRef: { current: null },
+    authService: { ensureAnonymousSession: () => { anonymousCalls++; return new Promise(resolve => { finish = resolve; }); } },
+    billingService: { getGuestCreditState: async () => { creditCalls++; return { balanceMilliCredits: 0 }; } },
+    setGuestBalanceMilliCredits() {},
+  };
+  const run = () => new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
+  run();
+  assert.equal(anonymousCalls, 0, 'timeout and stale hints cannot start guest auth');
+  bindings.startupIdentityPending = false;
+  bindings.isMemberResolving = true;
+  run();
+  assert.equal(anonymousCalls, 0, 'profile rejection cannot start guest auth');
+  bindings.isMemberResolving = false;
+  const cleanup = run();
+  bindings.startupMemberRef.current = true;
+  finish('restored-member');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(creditCalls, 0, 'member restoration during anonymous wait cannot probe guest credits');
+  cleanup();
+  bindings.startupMemberRef.current = false;
+  run();
+  finish('guest');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(creditCalls, 1, 'confirmed guests retain credit initialization');
 });

@@ -533,12 +533,14 @@ test('dist scanner rejects token and other secret values without disclosing them
 });
 
 test('guest warning has an accessible dismiss target and member errors use a separate route', () => {
-  const banner = appSource.slice(appSource.indexOf('{shouldShowGuestCreditsIssue('), appSource.indexOf('{pathname ===', appSource.indexOf('{shouldShowGuestCreditsIssue(')));
+  const banner = appSource.slice(appSource.indexOf('{((accountRecoveryIssue'), appSource.indexOf('{pathname ===', appSource.indexOf('{((accountRecoveryIssue')));
   assert.match(banner, /hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed/);
-  assert.match(banner, /aria-label="Dismiss guest credits warning"/);
+  assert.match(banner, /aria-label=\{accountRecoveryIssue \? "Dismiss account session warning" : "Dismiss guest credits warning"\}/);
   assert.match(banner, /onClick=\{\(\) => setStartupIssueDismissed\(true\)\}/);
   assert.match(banner, /min-h-\[44px\] min-w-\[44px\]/);
   assert.match(banner, /<Tip text="Dismiss"/);
+  assert.match(banner, /Account session needs attention/);
+  assert.match(appSource, /welcomeMode \|\| startupIdentityPending\) return/);
   assert.match(authServiceSource, /if \(user && !user.isAnonymous\) onMemberError\?\.\(error\);\s*else onError\?\.\(error\);/);
   assert.equal((appSource.match(/if \(!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished\)/g) || []).length, 2);
 });
