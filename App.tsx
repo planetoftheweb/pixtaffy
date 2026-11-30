@@ -502,6 +502,7 @@ const App: React.FC = () => {
   const startupMemberRef = useRef(false);
   const [startupIssueDismissed, setStartupIssueDismissed] = useState(false);
   const [startupIdentityPending, setStartupIdentityPending] = useState(true);
+  const [accountRecoveryDismissed, setAccountRecoveryDismissed] = useState(false);
   const [accountRecoveryIssue, setAccountRecoveryIssue] = useState<string | null>(null);
   const [startupIssue, setStartupIssue] = useState<string | null>(null);
   const [authRetryNonce, setAuthRetryNonce] = useState(0);
@@ -938,6 +939,7 @@ const App: React.FC = () => {
     setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
     setStartupIssue(null);
     setStartupIssueDismissed(false);
+    setAccountRecoveryDismissed(false);
     console.info(`[Startup] Auth gate attempt ${authRetryNonce + 1}: started`);
 
     const releaseGate = (reason: string) => {
@@ -1051,6 +1053,13 @@ const App: React.FC = () => {
       releaseGate('member identified');
     }, () => {
       if (!active) return;
+      if (startupUserRef.current) {
+        setIsMemberResolving(false);
+        setIsMemberHydrating(false);
+        setStartupIdentityPending(false);
+        setAccountRecoveryIssue(null);
+        return;
+      }
       setIsMemberResolving(true);
       setIsMemberHydrating(false);
       setStartupIssue(null);
@@ -1163,6 +1172,7 @@ const App: React.FC = () => {
     setStartupIdentityPending(false);
     setAccountRecoveryIssue(null);
     setStartupIssue(null);
+    setIsMemberResolving(false);
     setUser(loggedInUser);
     // Resources are loaded via the useEffect([user?.id]) hook now
     
@@ -1183,6 +1193,9 @@ const App: React.FC = () => {
   };
 
   const handleLogout = () => {
+    setStartupIdentityPending(true);
+    startupUserRef.current = null;
+    startupMemberRef.current = false;
     authService.logout();
     setUser(null);
     setIsUserMenuOpen(false);
@@ -1456,7 +1469,7 @@ const App: React.FC = () => {
       if (isProgrammaticScrollRef.current || isToolbarTextInputFocused()) return;
       if (toolbarUserPinnedRef.current === 'collapsed') return;
       if ((target as HTMLElement | null)?.closest?.('[data-toolbar-region]')) return;
-      toolbarUserPinnedRef.current = 'expanded';
+      if (!fromScroll) toolbarUserPinnedRef.current = 'expanded';
       toolbarAutoUndockEnabledRef.current = true;
       toolbarCollapseIgnoreUntilRef.current = Date.now() + 400;
       setIsToolbarCollapsed(false);
@@ -1980,7 +1993,9 @@ const App: React.FC = () => {
 
       if (!user) {
         if (startupIdentityPending || isMemberResolving || startupMemberRef.current) {
-          throw new Error('Your session is still being checked. Try again once your account session is ready.');
+          setStartupIssueDismissed(false);
+          setAccountRecoveryDismissed(false);
+          throw new Error('Your session could not be confirmed. Use Try again in the session warning.');
         }
         const guestModelCost = SITE_FUNDED_MODEL_MILLICREDITS[selectedModel];
         if (!guestModelCost) throw new Error('Choose a model available with PixTaffy guest credits.');
@@ -4340,7 +4355,7 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      {((accountRecoveryIssue && !startupIssueDismissed) || shouldShowGuestCreditsIssue({ hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed, issue: startupIssue })) && (
+      {((accountRecoveryIssue && !user && !accountRecoveryDismissed) || shouldShowGuestCreditsIssue({ hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed, issue: startupIssue })) && (
         <section
           role="alert"
           className="mx-3 mt-3 flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-sm dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-100 sm:mx-6 sm:flex-row sm:items-center sm:justify-between"
@@ -4362,7 +4377,7 @@ const App: React.FC = () => {
           <button
             type="button"
             aria-label={accountRecoveryIssue ? "Dismiss account session warning" : "Dismiss guest credits warning"}
-            onClick={() => setStartupIssueDismissed(true)}
+            onClick={() => accountRecoveryIssue ? setAccountRecoveryDismissed(true) : setStartupIssueDismissed(true)}
             className={`relative inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg hover:bg-amber-500/20 ${FOCUS_RING}`}
           >
             <X size={18} />

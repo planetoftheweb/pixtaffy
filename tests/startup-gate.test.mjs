@@ -214,6 +214,7 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
       window: { setTimeout: fn => { timeout = fn; return 1; }, clearTimeout() {} },
       setStartupIdentityPending: value => { state.pending = value; },
       setAccountRecoveryIssue: value => { state.recovery = value; },
+      setAccountRecoveryDismissed: value => { state.accountDismissed = value; },
       setHasMemberHint() {}, setIsAuthResolved() {}, setIsMemberResolving(value) { state.resolving = value; }, setIsMemberHydrating() {}, setError() {},
       setStartupIssue: value => { state.issue = value; }, setStartupIssueDismissed: value => { state.dismissed = value; },
       setHistory: value => { state.history = value; }, setUser: value => { state.user = value; },
@@ -271,6 +272,11 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
   member.callbacks[1](Error('late observer error'));
   assert.equal(member.state.history, 'cloud');
   assert.equal(member.state.issue, null);
+  member.callbacks[2]();
+  member.callbacks[3](Error('late profile error after login'));
+  assert.equal(member.state.recovery, null);
+  assert.equal(member.state.resolving, false);
+  assert.equal(member.state.pending, false);
   const identified = run();
   identified.callbacks[2]();
   identified.callbacks[3](Error('profile hydration failed'));
@@ -431,8 +437,10 @@ test('keyboard and touch recover a docked toolbar at scroll zero without an inte
   assert.equal(collapsed, false, 'explicit Home bypasses collapse suppression');
   collapsed = true;
   bindings.toolbarCollapseIgnoreUntilRef.current = 0;
+  bindings.toolbarUserPinnedRef.current = null;
   listeners.get('scroll')();
   assert.equal(collapsed, false, 'returning to top also recovers without an intersection change');
+  assert.equal(bindings.toolbarUserPinnedRef.current, null, 'passive recovery permits the next preview to dock');
   for (const role of ['dialog', 'menu', 'listbox', 'toolbar']) {
     collapsed = true;
     const overlay = new bindings.Element();
@@ -491,4 +499,23 @@ test('guest credit effect blocks unresolved identity, profile failure and in-fli
   finish('guest');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(creditCalls, 1, 'confirmed guests retain credit initialization');
+});
+
+test('dismissed session failures retain retry recovery and logout waits for confirmed identity', () => {
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const generation = app.slice(app.indexOf('      if (!user) {\n        if (startupIdentityPending'), app.indexOf('        const guestModelCost'));
+  assert.match(generation, /setStartupIssueDismissed\(false\)/);
+  assert.match(generation, /setAccountRecoveryDismissed\(false\)/);
+  assert.match(generation, /Use Try again/);
+  let guestDismissed = true;
+  let accountDismissed = true;
+  const guard = generation.slice(generation.indexOf('        if (' ));
+  const attempt = new Function('startupIdentityPending', 'isMemberResolving', 'startupMemberRef', 'setStartupIssueDismissed', 'setAccountRecoveryDismissed', guard);
+  assert.throws(() => attempt(true, false, { current: false }, value => { guestDismissed = value; }, value => { accountDismissed = value; }), /Use Try again/);
+  assert.equal(guestDismissed, false, 'Generate restores the dismissed retry affordance');
+  assert.equal(accountDismissed, false, 'account recovery is reachable again too');
+  assert.match(app, /accountRecoveryIssue && !user && !accountRecoveryDismissed/);
+  const logout = app.slice(app.indexOf('  const handleLogout ='), app.indexOf('  // Grouped context'));
+  assert.ok(logout.indexOf('setStartupIdentityPending(true)') < logout.indexOf('setUser(null)'));
+  assert.match(logout, /startupUserRef.current = null;\s*startupMemberRef.current = false;/);
 });

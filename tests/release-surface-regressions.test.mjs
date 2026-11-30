@@ -536,7 +536,7 @@ test('guest warning has an accessible dismiss target and member errors use a sep
   const banner = appSource.slice(appSource.indexOf('{((accountRecoveryIssue'), appSource.indexOf('{pathname ===', appSource.indexOf('{((accountRecoveryIssue')));
   assert.match(banner, /hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed/);
   assert.match(banner, /aria-label=\{accountRecoveryIssue \? "Dismiss account session warning" : "Dismiss guest credits warning"\}/);
-  assert.match(banner, /onClick=\{\(\) => setStartupIssueDismissed\(true\)\}/);
+  assert.match(banner, /onClick=\{\(\) => accountRecoveryIssue \? setAccountRecoveryDismissed\(true\) : setStartupIssueDismissed\(true\)\}/);
   assert.match(banner, /min-h-\[44px\] min-w-\[44px\]/);
   assert.match(banner, /<Tip text="Dismiss"/);
   assert.match(banner, /Account session needs attention/);
