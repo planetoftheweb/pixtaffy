@@ -42,3 +42,13 @@ export function shouldShowStartupGate(hasMemberHint: boolean, authResolved: bool
 export function shouldResolveMemberSession(hasMemberHint: boolean, authObserved: boolean): boolean {
   return hasMemberHint && !authObserved;
 }
+
+export function shouldShowGuestCreditsIssue({ hasUser, memberIdentified, isMemberResolving, dismissed, issue }: {
+  hasUser: boolean;
+  memberIdentified: boolean;
+  isMemberResolving: boolean;
+  dismissed: boolean;
+  issue: string | null;
+}): boolean {
+  return !!issue && !hasUser && !memberIdentified && !isMemberResolving && !dismissed;
+}

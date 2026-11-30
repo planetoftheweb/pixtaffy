@@ -1,5 +1,5 @@
 import { normalizeLegacyModelId, normalizeLegacyOpenRouterModels } from './utils/legacyModelNormalizer';
-import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate } from './utils/startupGate';
+import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate, shouldShowGuestCreditsIssue } from './utils/startupGate';
 import { FOCUS_RING } from './utils/focusRing';
 import { isKnownPath, navigate, usePathname } from './utils/routes';
 import { shouldAutoCollapseGenerationPanel } from './utils/generationPanel';
@@ -499,6 +499,11 @@ const App: React.FC = () => {
   const [isMemberResolving, setIsMemberResolving] = useState(() => shouldResolveMemberSession(hasMemberHint, false));
   const [isAuthResolved, setIsAuthResolved] = useState(false);
   const [isMemberHydrating, setIsMemberHydrating] = useState(false);
+  const startupMemberRef = useRef(false);
+  const [startupIssueDismissed, setStartupIssueDismissed] = useState(false);
+  const [startupIdentityPending, setStartupIdentityPending] = useState(true);
+  const [accountRecoveryDismissed, setAccountRecoveryDismissed] = useState(false);
+  const [accountRecoveryIssue, setAccountRecoveryIssue] = useState<string | null>(null);
   const [startupIssue, setStartupIssue] = useState<string | null>(null);
   const [authRetryNonce, setAuthRetryNonce] = useState(0);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
@@ -575,12 +580,15 @@ const App: React.FC = () => {
   const [hasHydratedToolbarState, setHasHydratedToolbarState] = useState(false);
 
   useEffect(() => {
-    if (!isAuthResolved || isMemberResolving || user || welcomeMode) return;
+    if (!isAuthResolved || isMemberResolving || user || welcomeMode || startupIdentityPending) return;
     let cancelled = false;
     void authService.ensureAnonymousSession()
-      .then(() => billingService.getGuestCreditState())
+      .then(() => {
+        if (cancelled || startupMemberRef.current || startupUserRef.current) return null;
+        return billingService.getGuestCreditState();
+      })
       .then((state) => {
-        if (!cancelled) setGuestBalanceMilliCredits(state.balanceMilliCredits);
+        if (!cancelled && state) setGuestBalanceMilliCredits(state.balanceMilliCredits);
       })
       .catch((guestCreditError) => {
         console.warn('[App] Guest credit balance unavailable:', guestCreditError);
@@ -588,7 +596,7 @@ const App: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isAuthResolved, isMemberResolving, user?.id, welcomeMode]);
+  }, [isAuthResolved, isMemberResolving, user?.id, welcomeMode, startupIdentityPending]);
 
   const [currentGeneration, setCurrentGeneration] = useState<Generation | null>(null);
   const [history, setHistory] = useState<Generation[]>([]);
@@ -907,16 +915,31 @@ const App: React.FC = () => {
   // Restore user session on page load. Only the Firebase Auth observer belongs
   // to the startup gate. Account history synchronization starts after identity
   // settles and never delays the public page or releases the gate itself.
+  const startupUserRef = useRef(user);
+  startupUserRef.current = user;
+  useEffect(() => {
+    if (user) {
+      setStartupIssue(null);
+      setAccountRecoveryIssue(null);
+    }
+  }, [user]);
+
   useEffect(() => {
     let active = true;
     let gateReleased = false;
+    let sessionEstablished = false;
+    startupMemberRef.current = !!startupUserRef.current;
     const gateStartedAt = performance.now();
     const hasMemberHint = hasSavedMemberHint();
     setHasMemberHint(hasMemberHint);
 
+    setStartupIdentityPending(true);
+    setAccountRecoveryIssue(null);
     setIsAuthResolved(false);
     setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
     setStartupIssue(null);
+    setStartupIssueDismissed(false);
+    setAccountRecoveryDismissed(false);
     console.info(`[Startup] Auth gate attempt ${authRetryNonce + 1}: started`);
 
     const releaseGate = (reason: string) => {
@@ -930,13 +953,22 @@ const App: React.FC = () => {
     const timeoutId = window.setTimeout(() => {
       if (!active || gateReleased) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
-      setHistory(historyService.getFromLocal());
-      setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      if (!startupUserRef.current && (hasMemberHint || startupMemberRef.current)) {
+        setAccountRecoveryIssue("Your saved account session could not be restored. Try again to load your studio.");
+      }
+      if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
+        setHistory(historyService.getFromLocal());
+        setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      }
       releaseGate('timeout');
     }, STARTUP_GATE_TIMEOUT_MS);
 
     const unsubscribe = authService.onAuthStateChange((restoredUser) => {
       if (!active) return;
+      sessionEstablished = true;
+      setStartupIdentityPending(false);
+      setAccountRecoveryIssue(null);
+      startupMemberRef.current = !!restoredUser;
       setIsMemberResolving(false);
       if (restoredUser) {
         // The account preference is the source of truth for the model. The
@@ -1003,14 +1035,37 @@ const App: React.FC = () => {
     }, (authError) => {
       if (!active) return;
       console.error('[Startup] Auth gate failed:', authError);
+      if (sessionEstablished || startupMemberRef.current || startupUserRef.current) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
-      setHistory(historyService.getFromLocal());
-      setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      if (hasMemberHint || startupMemberRef.current || startupUserRef.current) {
+        setAccountRecoveryIssue("Your saved account session could not be restored. Try again to load your studio.");
+      }
+      if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
+        setHistory(historyService.getFromLocal());
+        setStartupIssue("PixTaffy couldn't check for a saved session. You can still browse, but using guest credits needs a temporary secure session. Try again.");
+      }
       releaseGate('error fallback');
     }, () => {
       if (!active) return;
+      startupMemberRef.current = true;
+      setStartupIssue(null);
+      setAccountRecoveryIssue(null);
       setIsMemberResolving(true);
       releaseGate('member identified');
+    }, () => {
+      if (!active) return;
+      if (startupUserRef.current) {
+        setIsMemberResolving(false);
+        setIsMemberHydrating(false);
+        setStartupIdentityPending(false);
+        setAccountRecoveryIssue(null);
+        return;
+      }
+      setIsMemberResolving(true);
+      setIsMemberHydrating(false);
+      setStartupIssue(null);
+      setAccountRecoveryIssue('Your account session is valid, but your profile could not be loaded. Try again to load your studio.');
+      releaseGate('member profile error');
     });
 
     return () => {
@@ -1113,6 +1168,12 @@ const App: React.FC = () => {
   );
 
   const handleLoginSuccess = async (loggedInUser: User) => {
+    startupUserRef.current = loggedInUser;
+    startupMemberRef.current = true;
+    setStartupIdentityPending(false);
+    setAccountRecoveryIssue(null);
+    setStartupIssue(null);
+    setIsMemberResolving(false);
     setUser(loggedInUser);
     // Resources are loaded via the useEffect([user?.id]) hook now
     
@@ -1132,10 +1193,19 @@ const App: React.FC = () => {
     setHistory(updatedHistory);
   };
 
-  const handleLogout = () => {
-    authService.logout();
+  const handleLogout = async () => {
+    setStartupIdentityPending(true);
+    setHasMemberHint(false);
+    setIsAuthResolved(false);
+    setAccountRecoveryIssue(null);
+    setAccountRecoveryDismissed(false);
+    startupUserRef.current = null;
+    startupMemberRef.current = false;
+    const logout = authService.logout();
     setUser(null);
     setIsUserMenuOpen(false);
+    await logout;
+    setAuthRetryNonce(nonce => nonce + 1);
     // Resources will reload defaults via useEffect([user?.id]) -> user is null
   };
 
@@ -1338,7 +1408,7 @@ const App: React.FC = () => {
   // Dock when the sentinel scrolls off-screen; undock when it returns to the
   // top - avoids scroll-delta feedback loops from toolbar height animations.
   useEffect(() => {
-    if (!isStudioRoute) return;
+    if (!isStudioRoute || shouldShowStartupGate(hasMemberHint, isAuthResolved)) return;
     const sentinel = toolbarDockSentinelRef.current;
     if (!sentinel) return;
 
@@ -1387,7 +1457,7 @@ const App: React.FC = () => {
       cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [isStudioRoute, setToolbarCollapsed]);
+  }, [isStudioRoute, hasMemberHint, isAuthResolved, authRetryNonce, setToolbarCollapsed]);
 
   // Reversible scroll-to-toggle at the very top. When you're already at the
   // top the sentinel observer has nothing to react to (no scroll room - the
@@ -1398,6 +1468,45 @@ const App: React.FC = () => {
   // without reaching for the ⤢ button.
   useEffect(() => {
     if (!isStudioRoute) return;
+    // The sentinel can stay visible while a preview docks at scroll zero.
+    // Recover from explicit upward navigation even without an intersection change.
+    const recoverAtTop = (target: EventTarget | null, fromScroll = false) => {
+      if (fromScroll && Date.now() < toolbarCollapseIgnoreUntilRef.current) return;
+      if (window.scrollY > 8 || !isToolbarCollapsed) return;
+      if (isProgrammaticScrollRef.current || isToolbarTextInputFocused()) return;
+      if (toolbarUserPinnedRef.current === 'collapsed') return;
+      if ((target as HTMLElement | null)?.closest?.('[data-toolbar-region]')) return;
+      if (!fromScroll) toolbarUserPinnedRef.current = 'expanded';
+      toolbarAutoUndockEnabledRef.current = true;
+      toolbarCollapseIgnoreUntilRef.current = Date.now() + 400;
+      setIsToolbarCollapsed(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable], [role="dialog"]')) return;
+      if (['Home', 'PageUp'].includes(event.key)) recoverAtTop(event.target);
+    };
+    const isPageTouch = (target: EventTarget | null) => {
+      let element = target instanceof Element ? target : null;
+      if (element?.closest('[data-toolbar-region], [role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"], input, textarea, select, [contenteditable]')) return false;
+      while (element && element !== document.body && element !== document.documentElement) {
+        const style = window.getComputedStyle(element);
+        if (/(auto|scroll|overlay)/.test(style.overflowY) && element.scrollHeight > element.clientHeight) return false;
+        element = element.parentElement;
+      }
+      return true;
+    };
+    let touchStartY: number | null = null;
+    const onTouchStart = (event: TouchEvent) => {
+      touchStartY = event.touches.length === 1 && isPageTouch(event.target) ? event.touches[0].clientY : null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (touchStartY === null || event.touches.length !== 1 || !isPageTouch(event.target)) return;
+      if (event.touches[0].clientY - touchStartY > 8) recoverAtTop(event.target);
+    };
+    const onScroll = () => {
+      if (toolbarAutoUndockEnabledRef.current) recoverAtTop(null, true);
+    };
     const onWheel = (e: WheelEvent) => {
       if (window.scrollY > 8) return; // only act at the very top
       // Don't collapse the toolbar when the wheel is over the toolbar itself or
@@ -1419,7 +1528,17 @@ const App: React.FC = () => {
       }
     };
     window.addEventListener('wheel', onWheel, { passive: true });
-    return () => window.removeEventListener('wheel', onWheel);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('scroll', onScroll);
+    };
   }, [isStudioRoute, isToolbarCollapsed]);
 
   // Auto-collapse whenever the user lands on a new large preview. Without
@@ -1880,6 +1999,14 @@ const App: React.FC = () => {
       writePreferStudioFlag();
 
       if (!user) {
+        if (startupIdentityPending || isMemberResolving || startupMemberRef.current) {
+          if (accountRecoveryIssue || startupIssue) {
+            setStartupIssueDismissed(false);
+            setAccountRecoveryDismissed(false);
+            throw new Error('Your session could not be confirmed. Use Try again in the session warning.');
+          }
+          throw new Error('Your session is still loading. Please wait before generating.');
+        }
         const guestModelCost = SITE_FUNDED_MODEL_MILLICREDITS[selectedModel];
         if (!guestModelCost) throw new Error('Choose a model available with PixTaffy guest credits.');
         if (guestBalanceMilliCredits < guestModelCost) {
@@ -4238,7 +4365,7 @@ const App: React.FC = () => {
         </div>
       </header>
 
-      {startupIssue && (
+      {((accountRecoveryIssue && !user && !accountRecoveryDismissed) || shouldShowGuestCreditsIssue({ hasUser: !!user, memberIdentified: startupMemberRef.current, isMemberResolving, dismissed: startupIssueDismissed, issue: startupIssue })) && (
         <section
           role="alert"
           className="mx-3 mt-3 flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-950 shadow-sm dark:border-amber-700/60 dark:bg-amber-950/35 dark:text-amber-100 sm:mx-6 sm:flex-row sm:items-center sm:justify-between"
@@ -4246,8 +4373,8 @@ const App: React.FC = () => {
           <div className="flex min-w-0 items-start gap-3">
             <AlertCircle size={19} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-300" />
             <div>
-              <p className="text-sm font-black">Guest credits are temporarily unavailable</p>
-              <p className="mt-0.5 text-sm leading-6">{startupIssue}</p>
+              <p className="text-sm font-black">{accountRecoveryIssue ? 'Account session needs attention' : 'Guest credits are temporarily unavailable'}</p>
+              <p className="mt-0.5 text-sm leading-6">{accountRecoveryIssue || startupIssue}</p>
             </div>
           </div>
           <button
@@ -4256,6 +4383,15 @@ const App: React.FC = () => {
             className={`inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-lg bg-amber-500 text-[#0d1117] px-4 py-2 text-sm font-black hover:bg-amber-400 ${FOCUS_RING}`}
           >
             <RefreshCw size={16} /> Try again
+          </button>
+          <button
+            type="button"
+            aria-label={accountRecoveryIssue ? "Dismiss account session warning" : "Dismiss guest credits warning"}
+            onClick={() => accountRecoveryIssue ? setAccountRecoveryDismissed(true) : setStartupIssueDismissed(true)}
+            className={`relative inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg hover:bg-amber-500/20 ${FOCUS_RING}`}
+          >
+            <X size={18} />
+            <Tip text="Dismiss" />
           </button>
         </section>
       )}
