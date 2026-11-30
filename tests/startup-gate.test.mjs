@@ -312,3 +312,101 @@ test('auth observer routes mocked member profile rejection separately from guest
   await notify(null);
   assert.equal(memberErrors, 1);
 });
+
+test('toolbar observer attaches after startup gate release and retry and disconnects on remount', async () => {
+  const { transpile } = await import('typescript');
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const effect = app.slice(app.indexOf('    const sentinel = toolbarDockSentinelRef.current;'), app.indexOf('  // Reversible scroll-to-toggle'));
+  assert.match(effect, /\[isStudioRoute, hasMemberHint, isAuthResolved, authRetryNonce, setToolbarCollapsed\]/);
+  const start = app.lastIndexOf('  useEffect(() => {', app.indexOf('    const sentinel = toolbarDockSentinelRef.current;'));
+  const body = app.slice(start + '  useEffect(() => {'.length, app.indexOf('\n  }, [', start));
+  const observed = [];
+  let disconnected = 0;
+  const bindings = {
+    isStudioRoute: true, hasMemberHint: true, isAuthResolved: false,
+    shouldShowStartupGate, toolbarDockSentinelRef: { current: null },
+    IntersectionObserver: class {
+      observe(node) { observed.push(node); }
+      disconnect() { disconnected++; }
+    },
+    cancelAnimationFrame() {},
+  };
+  const run = () => new Function(...Object.keys(bindings), transpile(body, { target: 9, module: 0 }))(...Object.values(bindings));
+  assert.equal(run(), undefined, 'startup splash has no sentinel');
+  bindings.isAuthResolved = true;
+  bindings.toolbarDockSentinelRef.current = { id: 'mounted after startup' };
+  const cleanup = run();
+  assert.deepEqual(observed, [bindings.toolbarDockSentinelRef.current]);
+  cleanup();
+  bindings.isAuthResolved = false;
+  bindings.toolbarDockSentinelRef.current = null;
+  assert.equal(run(), undefined, 'retry unmounts the studio');
+  bindings.isAuthResolved = true;
+  bindings.toolbarDockSentinelRef.current = { id: 'mounted after retry' };
+  run()();
+  assert.equal(observed[1], bindings.toolbarDockSentinelRef.current);
+  assert.equal(disconnected, 2);
+});
+
+test('keyboard and touch recover a docked toolbar at scroll zero without an intersection change', async () => {
+  const { transpile } = await import('typescript');
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  const start = app.indexOf('  useEffect(() => {', app.indexOf('  // Reversible scroll-to-toggle'));
+  const body = app.slice(start + '  useEffect(() => {'.length, app.indexOf('\n  }, [', start));
+  const listeners = new Map();
+  let collapsed = true;
+  let typing = false;
+  const bindings = {
+    isStudioRoute: true, isToolbarCollapsed: true,
+    window: { scrollY: 0, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
+    toolbarUserPinnedRef: { current: null }, toolbarAutoUndockEnabledRef: { current: false },
+    toolbarCollapseIgnoreUntilRef: { current: 0 }, isProgrammaticScrollRef: { current: false },
+    isToolbarTextInputFocused: () => typing,
+    setIsToolbarCollapsed: value => { collapsed = value; },
+  };
+  const cleanup = new Function(...Object.keys(bindings), transpile(body, { target: 9, module: 0 }))(...Object.values(bindings));
+  assert.equal(typeof listeners.get('keydown'), 'function', 'Home must work even when scrollY stays zero');
+  const target = { closest: () => null };
+  const key = { key: 'Home', target, defaultPrevented: false };
+  for (const name of ['Home', 'PageUp', 'ArrowUp']) {
+    collapsed = true;
+    listeners.get('keydown')({ ...key, key: name });
+    assert.equal(collapsed, false, name);
+  }
+  collapsed = true;
+  typing = true;
+  listeners.get('keydown')(key);
+  assert.equal(collapsed, true, 'typing keeps its keyboard behavior');
+  typing = false;
+  bindings.toolbarUserPinnedRef.current = 'collapsed';
+  listeners.get('keydown')(key);
+  assert.equal(collapsed, true, 'explicit collapsed pin is respected');
+  bindings.toolbarUserPinnedRef.current = null;
+  bindings.isProgrammaticScrollRef.current = true;
+  listeners.get('keydown')(key);
+  assert.equal(collapsed, true, 'programmatic scrolling does not expand');
+  bindings.isProgrammaticScrollRef.current = false;
+  listeners.get('keydown')({ ...key, defaultPrevented: true });
+  assert.equal(collapsed, true, 'handled keys do not expand');
+  listeners.get('keydown')({ ...key, target: { closest: () => ({ tagName: 'SELECT' }) } });
+  assert.equal(collapsed, true, 'form fields and dialogs keep their navigation keys');
+  bindings.window.scrollY = 80;
+  listeners.get('keydown')(key);
+  assert.equal(collapsed, true, 'navigation below the top leaves docking alone');
+  bindings.window.scrollY = 0;
+  listeners.get('touchstart')({ target, touches: [{ clientY: 200 }] });
+  listeners.get('touchmove')({ target, touches: [{ clientY: 160 }] });
+  assert.equal(collapsed, true, 'scrolling down does not expand');
+  listeners.get('touchstart')({ target, touches: [{ clientY: 200 }, { clientY: 220 }] });
+  listeners.get('touchmove')({ target, touches: [{ clientY: 240 }] });
+  assert.equal(collapsed, true, 'multiple touches do not expand');
+  listeners.get('touchstart')({ target, touches: [{ clientY: 200 }] });
+  listeners.get('touchmove')({ target, touches: [{ clientY: 240 }] });
+  assert.equal(collapsed, false, 'downward finger movement restores options at page top');
+  collapsed = true;
+  bindings.toolbarAutoUndockEnabledRef.current = true;
+  listeners.get('scroll')();
+  assert.equal(collapsed, false, 'returning to top also recovers without an intersection change');
+  cleanup();
+  assert.equal(listeners.size, 0, 'all recovery listeners are removed');
+});

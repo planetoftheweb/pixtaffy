@@ -1368,7 +1368,7 @@ const App: React.FC = () => {
   // Dock when the sentinel scrolls off-screen; undock when it returns to the
   // top - avoids scroll-delta feedback loops from toolbar height animations.
   useEffect(() => {
-    if (!isStudioRoute) return;
+    if (!isStudioRoute || shouldShowStartupGate(hasMemberHint, isAuthResolved)) return;
     const sentinel = toolbarDockSentinelRef.current;
     if (!sentinel) return;
 
@@ -1417,7 +1417,7 @@ const App: React.FC = () => {
       cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [isStudioRoute, setToolbarCollapsed]);
+  }, [isStudioRoute, hasMemberHint, isAuthResolved, authRetryNonce, setToolbarCollapsed]);
 
   // Reversible scroll-to-toggle at the very top. When you're already at the
   // top the sentinel observer has nothing to react to (no scroll room - the
@@ -1428,6 +1428,34 @@ const App: React.FC = () => {
   // without reaching for the ⤢ button.
   useEffect(() => {
     if (!isStudioRoute) return;
+    // The sentinel can stay visible while a preview docks at scroll zero.
+    // Recover from explicit upward navigation even without an intersection change.
+    const recoverAtTop = (target: EventTarget | null) => {
+      if (window.scrollY > 8 || !isToolbarCollapsed) return;
+      if (isProgrammaticScrollRef.current || isToolbarTextInputFocused()) return;
+      if (toolbarUserPinnedRef.current === 'collapsed') return;
+      if ((target as HTMLElement | null)?.closest?.('[data-toolbar-region]')) return;
+      toolbarUserPinnedRef.current = 'expanded';
+      toolbarAutoUndockEnabledRef.current = true;
+      toolbarCollapseIgnoreUntilRef.current = Date.now() + 400;
+      setIsToolbarCollapsed(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if ((event.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable], [role="dialog"]')) return;
+      if (['Home', 'PageUp', 'ArrowUp'].includes(event.key)) recoverAtTop(event.target);
+    };
+    let touchStartY: number | null = null;
+    const onTouchStart = (event: TouchEvent) => {
+      touchStartY = event.touches.length === 1 ? event.touches[0].clientY : null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (touchStartY === null || event.touches.length !== 1) return;
+      if (event.touches[0].clientY - touchStartY > 8) recoverAtTop(event.target);
+    };
+    const onScroll = () => {
+      if (toolbarAutoUndockEnabledRef.current) recoverAtTop(null);
+    };
     const onWheel = (e: WheelEvent) => {
       if (window.scrollY > 8) return; // only act at the very top
       // Don't collapse the toolbar when the wheel is over the toolbar itself or
@@ -1449,7 +1477,17 @@ const App: React.FC = () => {
       }
     };
     window.addEventListener('wheel', onWheel, { passive: true });
-    return () => window.removeEventListener('wheel', onWheel);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('scroll', onScroll);
+    };
   }, [isStudioRoute, isToolbarCollapsed]);
 
   // Auto-collapse whenever the user lands on a new large preview. Without
