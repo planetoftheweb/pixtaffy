@@ -223,7 +223,7 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
       authService: { onAuthStateChange: (...args) => { callbacks = args; return () => {}; } },
     };
     const cleanup = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
-    return { state, callbacks, timeout: () => timeout(), cleanup };
+    return { state, callbacks, timeout: () => timeout(), cleanup, userRef: bindings.startupUserRef };
   };
   const guest = run();
   guest.timeout();
@@ -272,6 +272,7 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
   member.callbacks[1](Error('late observer error'));
   assert.equal(member.state.history, 'cloud');
   assert.equal(member.state.issue, null);
+  assert.equal(member.state.recovery, null, 'timeout cannot retain recovery for a loaded member');
   member.callbacks[2]();
   member.callbacks[3](Error('late profile error after login'));
   assert.equal(member.state.recovery, null);
@@ -292,8 +293,24 @@ test('startup handles asynchronous recovery, retry, member hydration errors and 
   assert.equal(returning.state.issue, null);
   assert.match(returning.state.recovery, /saved account session/);
   assert.equal(returning.state.pending, true, 'stale hints cannot start a guest probe');
+  returning.callbacks[2]();
+  assert.equal(returning.state.recovery, null, 'delayed member identification clears stale timeout recovery');
+  assert.equal(returning.state.resolving, true, 'profile hydration still blocks guest credits');
+  assert.equal(returning.state.pending, true, 'identity completion waits for the profile');
+  returning.callbacks[3](Error('profile failed after delayed identification'));
+  assert.match(returning.state.recovery, /profile could not be loaded/);
+  const loggedIn = run(true);
+  loggedIn.userRef.current = { id: 'mock-login' };
+  loggedIn.timeout();
+  assert.equal(loggedIn.state.recovery, null, 'login before the observer timeout cannot create hidden account recovery');
+  assert.equal(loggedIn.state.history, 'cloud');
+  const staleHint = run(true);
+  staleHint.timeout();
+  assert.match(staleHint.state.recovery, /saved account session/);
+  staleHint.callbacks[1](Error('restoration failed'));
+  assert.match(staleHint.state.recovery, /saved account session/);
   returning.callbacks[1](Error('restoration failed'));
-  assert.match(returning.state.recovery, /saved account session/);
+  assert.match(returning.state.recovery, /profile could not be loaded/);
   returning.callbacks[0](null);
   assert.equal(returning.state.recovery, null);
   assert.equal(returning.state.pending, false, 'confirmed guest identity enables guest credits');
@@ -501,21 +518,58 @@ test('guest credit effect blocks unresolved identity, profile failure and in-fli
   assert.equal(creditCalls, 1, 'confirmed guests retain credit initialization');
 });
 
-test('dismissed session failures retain retry recovery and logout waits for confirmed identity', () => {
+test('Generate reports loading without a warning and restores dismissed real failures', () => {
   const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
   const generation = app.slice(app.indexOf('      if (!user) {\n        if (startupIdentityPending'), app.indexOf('        const guestModelCost'));
   assert.match(generation, /setStartupIssueDismissed\(false\)/);
   assert.match(generation, /setAccountRecoveryDismissed\(false\)/);
   assert.match(generation, /Use Try again/);
-  let guestDismissed = true;
-  let accountDismissed = true;
   const guard = generation.slice(generation.indexOf('        if (' ));
-  const attempt = new Function('startupIdentityPending', 'isMemberResolving', 'startupMemberRef', 'setStartupIssueDismissed', 'setAccountRecoveryDismissed', guard);
-  assert.throws(() => attempt(true, false, { current: false }, value => { guestDismissed = value; }, value => { accountDismissed = value; }), /Use Try again/);
-  assert.equal(guestDismissed, false, 'Generate restores the dismissed retry affordance');
-  assert.equal(accountDismissed, false, 'account recovery is reachable again too');
+  const attempt = new Function('startupIdentityPending', 'isMemberResolving', 'startupMemberRef', 'accountRecoveryIssue', 'startupIssue', 'setStartupIssueDismissed', 'setAccountRecoveryDismissed', guard);
+  for (const [pending, resolving, identified] of [[true, false, false], [true, true, true], [false, true, true]]) {
+    const dismissals = [];
+    assert.throws(() => attempt(pending, resolving, { current: identified }, null, null,
+      value => dismissals.push(value), value => dismissals.push(value)), error => {
+      assert.match(error.message, /still loading/);
+      assert.doesNotMatch(error.message, /Try again/);
+      return true;
+    });
+    assert.deepEqual(dismissals, [], 'loading does not invent a recovery warning');
+  }
+  for (const [accountIssue, guestIssue] of [['profile failed', null], [null, 'guest failed']]) {
+    let guestDismissed = true;
+    let accountDismissed = true;
+    assert.throws(() => attempt(true, false, { current: false }, accountIssue, guestIssue,
+      value => { guestDismissed = value; }, value => { accountDismissed = value; }), /Use Try again/);
+    assert.equal(guestDismissed, false, 'Generate restores a dismissed guest warning');
+    assert.equal(accountDismissed, false, 'Generate restores a dismissed account warning');
+  }
+});
+
+test('mock logout clears retained account recovery before hiding the user and waits for confirmed identity', async () => {
+  const { transpile } = await import('typescript');
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
   assert.match(app, /accountRecoveryIssue && !user && !accountRecoveryDismissed/);
   const logout = app.slice(app.indexOf('  const handleLogout ='), app.indexOf('  // Grouped context'));
   assert.ok(logout.indexOf('setStartupIdentityPending(true)') < logout.indexOf('setUser(null)'));
   assert.match(logout, /startupUserRef.current = null;\s*startupMemberRef.current = false;/);
+  const state = { recovery: 'stale account timeout', dismissed: true, pending: false, user: { id: 'mock-member' } };
+  let mockLogoutCalls = 0;
+  const bindings = {
+    startupUserRef: { current: state.user }, startupMemberRef: { current: true },
+    setStartupIdentityPending: value => { state.pending = value; },
+    setAccountRecoveryIssue: value => { state.recovery = value; },
+    setAccountRecoveryDismissed: value => { state.dismissed = value; },
+    authService: { logout: () => { mockLogoutCalls++; } },
+    setUser: value => {
+      assert.equal(state.recovery, null, 'stale warning is cleared before the avatar disappears');
+      state.user = value;
+    },
+    setIsUserMenuOpen() {},
+  };
+  new Function(...Object.keys(bindings), transpile(logout + '\nhandleLogout();', { target: 9, module: 0 }))(...Object.values(bindings));
+  assert.deepEqual(state, { recovery: null, dismissed: false, pending: true, user: null });
+  assert.equal(bindings.startupUserRef.current, null);
+  assert.equal(bindings.startupMemberRef.current, false);
+  assert.equal(mockLogoutCalls, 1, 'only the local mock is invoked');
 });

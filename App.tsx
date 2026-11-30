@@ -953,7 +953,7 @@ const App: React.FC = () => {
     const timeoutId = window.setTimeout(() => {
       if (!active || gateReleased) return;
       setIsMemberResolving(shouldResolveMemberSession(hasMemberHint, false));
-      if (hasMemberHint || startupMemberRef.current || startupUserRef.current) {
+      if (!startupUserRef.current && (hasMemberHint || startupMemberRef.current)) {
         setAccountRecoveryIssue("Your saved account session could not be restored. Try again to load your studio.");
       }
       if (!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished) {
@@ -1049,6 +1049,7 @@ const App: React.FC = () => {
       if (!active) return;
       startupMemberRef.current = true;
       setStartupIssue(null);
+      setAccountRecoveryIssue(null);
       setIsMemberResolving(true);
       releaseGate('member identified');
     }, () => {
@@ -1194,6 +1195,8 @@ const App: React.FC = () => {
 
   const handleLogout = () => {
     setStartupIdentityPending(true);
+    setAccountRecoveryIssue(null);
+    setAccountRecoveryDismissed(false);
     startupUserRef.current = null;
     startupMemberRef.current = false;
     authService.logout();
@@ -1993,9 +1996,12 @@ const App: React.FC = () => {
 
       if (!user) {
         if (startupIdentityPending || isMemberResolving || startupMemberRef.current) {
-          setStartupIssueDismissed(false);
-          setAccountRecoveryDismissed(false);
-          throw new Error('Your session could not be confirmed. Use Try again in the session warning.');
+          if (accountRecoveryIssue || startupIssue) {
+            setStartupIssueDismissed(false);
+            setAccountRecoveryDismissed(false);
+            throw new Error('Your session could not be confirmed. Use Try again in the session warning.');
+          }
+          throw new Error('Your session is still loading. Please wait before generating.');
         }
         const guestModelCost = SITE_FUNDED_MODEL_MILLICREDITS[selectedModel];
         if (!guestModelCost) throw new Error('Choose a model available with PixTaffy guest credits.');
