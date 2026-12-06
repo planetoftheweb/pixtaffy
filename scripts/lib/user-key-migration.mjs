@@ -33,14 +33,14 @@ export function legacyKeys(data) {
 // Existing encrypted slots win, including when their decrypted value differs
 // from legacy. They must still decrypt to a nonempty value before cleanup.
 // A rerun verifies existing slots and returns already-encrypted without writes.
-// Users with neither legacy fields nor encrypted slots produce no UID line.
+// Users with neither legacy fields nor encrypted slots return no-legacy.
 // Cleanup of nonempty legacy slots is migrated, even if all envelopes existed.
 // Blank legacy fields are empty-only-removed. Unsupported nonblank content is
 // skipped-mixed. Decrypt failures are verify-failed; write or race failures error.
 export function classifyUser(profileData = {}, storeData = {}, extract = legacyKeys) {
   if (!supportedLegacy(profileData)) return 'skipped-mixed';
   if (hasLegacy(profileData)) return Object.keys(extract(profileData)).length ? 'migrated' : 'empty-only-removed';
-  return Object.keys(storeData.keys || {}).length ? 'already-encrypted' : null;
+  return Object.keys(storeData.keys || {}).length ? 'already-encrypted' : 'no-legacy';
 }
 
 export async function migrateUser({ db, uid, secret, encryptKey, decryptKey, dryRun = false, legacyKeys: extract = legacyKeys, deleteField }) {
@@ -63,7 +63,7 @@ export async function migrateUser({ db, uid, secret, encryptKey, decryptKey, dry
       if (missing.length && !dryRun) tx.set(storeRef, expected);
       return { profile, store, legacy, missing, expected, outcome };
     });
-    if (!plan.outcome) return null;
+    if (plan.outcome === 'no-legacy') return plan.outcome;
     if (plan.outcome === 'skipped-mixed') return plan.outcome;
     // Read committed storage, never the transaction's uncommitted object.
     const persisted = dryRun ? plan.store : await storeRef.get();
@@ -105,7 +105,7 @@ export function parseArgs(args, env) {
   const projectIndex = args.indexOf('--project');
   const project = args[projectIndex + 1];
   if (projectIndex < 0 || !/^[a-z][a-z0-9-]{4,62}$/.test(project || '')
-    || args.some((arg, i) => arg !== '--project' && arg !== '--dry-run' && i !== projectIndex + 1)
+    || args.some((arg, i) => arg !== '--project' && arg !== '--dry-run' && arg !== '--non-interactive' && i !== projectIndex + 1)
     || args.filter(arg => arg === '--project').length !== 1) throw new Error('Invalid arguments');
   const host = env.FIRESTORE_EMULATOR_HOST;
   if (host && !/^(127\.0\.0\.1|localhost):[0-9]{1,5}$/.test(host)) throw new Error('Invalid emulator');
@@ -126,7 +126,7 @@ export async function runMigration({ output, ...options }) {
     for (const doc of page.docs) {
       scanned++;
       const outcome = await migrateUser({ ...options, uid: doc.id });
-      if (outcome) output(`${doc.id} ${options.dryRun ? 'would-' : ''}${outcome}`);
+      output(`${doc.id} ${options.dryRun ? 'would-' : ''}${outcome}`);
       if (outcome === 'migrated') migrated++;
     }
     cursor = page.docs.at(-1);

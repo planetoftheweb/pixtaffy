@@ -10,7 +10,7 @@ const localHost = value => {
 // Validate before loading Admin, creating an app, or making any Auth call.
 export function validateEmulators(env) {
   const project = env.GCLOUD_PROJECT || env.GOOGLE_CLOUD_PROJECT;
-  if (!/^demo-[a-z0-9-]+$/.test(project || '')
+  if (!(project === 'brandoit' || /^demo-[a-z0-9-]+$/.test(project || ''))
     || !localHost(env.FIREBASE_AUTH_EMULATOR_HOST)
     || !localHost(env.FIRESTORE_EMULATOR_HOST)
     || !(localHost(env.FUNCTIONS_EMULATOR_HOST) || env.FUNCTIONS_EMULATOR === 'true')
@@ -46,7 +46,7 @@ export async function runFunctional(env) {
     const { initializeApp } = require('firebase-admin/app');
     const { getAuth } = require('firebase-admin/auth');
     const { getFirestore } = require('firebase-admin/firestore');
-    const secret = randomBytes(32).toString('hex');
+    const secret = 'obviously-fake-emulator-encryption-secret';
     process.env.USER_API_KEYS_ENCRYPTION_KEY = secret;
     app = initializeApp({ projectId });
     auth = getAuth(app); db = getFirestore(app);
@@ -70,7 +70,7 @@ export async function runFunctional(env) {
     check(token.uid === uid);
     const request = data => ({ auth: { uid, token }, data, app: { appId: 'emulator-fixture' } });
     const profile = db.doc(`users/${uid}`), store = db.doc(`userApiKeys/${uid}`);
-    const dummy = randomBytes(32).toString('hex');
+    const dummy = 'obviously-fake-emulator-provider-value';
     await profile.set({ preferences: {} });
     await setFlags({});
     check((await api.setUserApiKey.run(request({ slot: 'gemini', key: dummy }))).gemini.hasKey === true);

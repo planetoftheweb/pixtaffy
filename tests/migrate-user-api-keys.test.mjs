@@ -86,15 +86,50 @@ const migrate = (db, more = {}) => migrateUser({ ...options(db), uid: 'owner', .
 const plaintextKept = db => assert.ok(db.docs.get('users/owner').apiKeys?.gemini === dummy);
 
 test('functional runner refuses absent or remote emulator configuration before Firebase loads', () => {
-  const valid = { GCLOUD_PROJECT: 'demo-pixtaffy', FIREBASE_AUTH_EMULATOR_HOST: 'localhost:9099', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080', FUNCTIONS_EMULATOR: 'true' };
-  assert.ok(validateEmulators(valid) === 'demo-pixtaffy');
-  for (const field of Object.keys(valid)) {
-    const missing = { ...valid }; delete missing[field];
-    assert.throws(() => validateEmulators(missing));
-    assert.throws(() => validateEmulators({ ...valid, [field]: 'remote:1234' }));
+  for (const project of ['demo-pixtaffy', 'brandoit']) {
+    const valid = { GCLOUD_PROJECT: project, FIREBASE_AUTH_EMULATOR_HOST: 'localhost:9099', FIRESTORE_EMULATOR_HOST: '127.0.0.1:8080', FUNCTIONS_EMULATOR: 'true' };
+    assert.ok(validateEmulators(valid) === project);
+    for (const field of Object.keys(valid)) {
+      const missing = { ...valid }; delete missing[field];
+      assert.throws(() => validateEmulators(missing));
+      assert.throws(() => validateEmulators({ ...valid, [field]: 'remote:1234' }));
+    }
+    assert.throws(() => validateEmulators({ ...valid, FUNCTIONS_EMULATOR_HOST: 'remote:5001' }));
+    assert.ok(validateEmulators({ ...valid, FUNCTIONS_EMULATOR: undefined, FUNCTIONS_EMULATOR_HOST: 'localhost:5001' }) === project);
+    assert.ok(validateEmulators({ ...valid, FUNCTIONS_EMULATOR_HOST: '127.0.0.1:5001' }) === project);
+    for (const field of ['FIREBASE_AUTH_EMULATOR_HOST', 'FIRESTORE_EMULATOR_HOST', 'FUNCTIONS_EMULATOR_HOST']) {
+      for (const host of ['localhost:0', '127.0.0.1:65536', 'localhost', 'https://localhost:5001', 'remote:5001']) {
+        assert.throws(() => validateEmulators({ ...valid, [field]: host }));
+      }
+    }
+    assert.throws(() => validateEmulators({ ...valid, GCLOUD_PROJECT: 'other-project' }));
   }
-  assert.throws(() => validateEmulators({ ...valid, FUNCTIONS_EMULATOR_HOST: 'remote:5001' }));
-  assert.ok(validateEmulators({ ...valid, FUNCTIONS_EMULATOR: undefined, FUNCTIONS_EMULATOR_HOST: 'localhost:5001' }) === 'demo-pixtaffy');
+});
+
+test('every scanned UID receives exactly one outcome including no legacy and empty stores', async () => {
+  const db = new FakeDb();
+  db.docs.set('users/empty', {});
+  db.docs.set('users/empty-store', {});
+  db.docs.set('userApiKeys/empty-store', { keys: {} });
+  const lines = [];
+  await runMigration({ ...options(db), output: line => lines.push(line) });
+  assert.ok(isDeepStrictEqual(lines, [
+    'empty no-legacy', 'empty-store no-legacy', 'owner migrated',
+    'Summary scanned=3 migrated=1 dryRun=false',
+  ]));
+});
+
+test('non-interactive argument is inert and never bypasses the stage guard', async () => {
+  const env = { USER_API_KEYS_ENCRYPTION_KEY: secret };
+  for (const dry of [[], ['--dry-run']]) {
+    const args = ['--project', 'live-project', ...dry];
+    assert.ok(isDeepStrictEqual(parseArgs(args, env), parseArgs([...args, '--non-interactive'], env)));
+  }
+  const db = new FakeDb(); db.docs.set('config/featureFlags', { serverSideUserKeys: { stage: 1 } });
+  const lines = [];
+  assert.equal(await main(['--project', 'live-project', '--non-interactive'], env,
+    async () => options(db), line => lines.push(line), line => lines.push(line)), 1);
+  assert.ok(db.writes === 0 && isDeepStrictEqual(lines, ['Migration failed Error unknown']));
 });
 
 test('plaintext migration persists then rereads and decrypts before profile deletion', async () => {
@@ -111,7 +146,7 @@ test('second full run makes zero changes and counts no migrated users', async ()
   const before = db.state(), writes = db.writes, lines = [];
   await runMigration({ ...options(db), output: line => lines.push(line) });
   assert.ok(db.state() === before && db.writes === writes);
-  assert.ok(lines.includes('owner already-encrypted') && !lines.some(line => line.startsWith('empty ')));
+  assert.ok(isDeepStrictEqual(lines.slice(0, -1), ['empty no-legacy', 'owner already-encrypted']));
   assert.ok(lines.at(-1) === 'Summary scanned=2 migrated=0 dryRun=false');
 });
 
@@ -187,6 +222,9 @@ test('persisted store corruption between write and verification keeps plaintext'
 
 test('dry run predicts outcomes with would prefix and records zero writes', async () => {
   const db = new FakeDb();
+  db.docs.set('users/empty', {});
+  db.docs.set('users/empty-store', {});
+  db.docs.set('userApiKeys/empty-store', { keys: {} });
   db.docs.set('users/blank', { geminiApiKey: '' });
   db.docs.set('users/existing', {});
   db.docs.set('userApiKeys/existing', { keys: { gemini: encryptKey(dummy, secret, 'existing:gemini') } });
@@ -195,7 +233,11 @@ test('dry run predicts outcomes with would prefix and records zero writes', asyn
   const before = db.state(), lines = [];
   await runMigration({ ...options(db), dryRun: true, output: line => lines.push(line) });
   assert.ok(db.writes === 0 && db.state() === before);
-  for (const expected of ['owner would-migrated', 'blank would-empty-only-removed', 'existing would-already-encrypted', 'invalid would-verify-failed']) assert.ok(lines.includes(expected));
+  assert.ok(isDeepStrictEqual(lines, [
+    'blank would-empty-only-removed', 'empty would-no-legacy', 'empty-store would-no-legacy',
+    'existing would-already-encrypted', 'invalid would-verify-failed', 'owner would-migrated',
+    'Summary scanned=6 migrated=1 dryRun=true',
+  ]));
 });
 
 test('top-level failure returns nonzero with fixed sanitized output', async () => {
@@ -220,20 +262,21 @@ test('stage guard refuses stages zero and one and force cannot bypass live guard
 
 test('stdout and stderr across success and failures contain outcomes only and no material', async () => {
   const lines = [], envelope = encryptKey(dummy, secret, 'owner:gemini');
-  for (const mode of ['normal', 'mixed', 'invalid', 'write', 'decrypt', 'blank', 'dry']) {
+  for (const mode of ['normal', 'mixed', 'invalid', 'write', 'decrypt', 'blank', 'dry', 'empty', 'dry-empty']) {
     const db = new FakeDb(mode === 'blank' ? { geminiApiKey: '' } : undefined, ['mixed', 'invalid'].includes(mode) ? { keys: { gemini: mode === 'mixed' ? envelope : {} } } : undefined);
+    if (mode === 'empty' || mode === 'dry-empty') db.docs.set('users/owner', {});
     if (mode === 'write') db.fail = 'set';
-    await runMigration({ ...options(db), dryRun: mode === 'dry', ...(mode === 'decrypt' ? { decryptKey: () => { throw new Error(dummy); } } : {}), output: line => lines.push(line) });
+    await runMigration({ ...options(db), dryRun: mode === 'dry' || mode === 'dry-empty', ...(mode === 'decrypt' ? { decryptKey: () => { throw new Error(dummy); } } : {}), output: line => lines.push(line) });
   }
   lines.push(sanitizeError(new Error(dummy)));
   const output = lines.join('\n');
   for (const material of [dummy, dummy.slice(-4), ...Object.values(envelope).filter(value => typeof value === 'string')]) assert.ok(!output.includes(material));
-  assert.ok(lines.every(line => /^\S+ (would-)?(migrated|already-encrypted|empty-only-removed|verify-failed|skipped-mixed|error)$/.test(line) || /^Summary scanned=\d+ migrated=\d+ dryRun=(true|false)$/.test(line) || line === 'Migration failed Error unknown'));
+  assert.ok(lines.every(line => /^\S+ (would-)?(migrated|already-encrypted|no-legacy|empty-only-removed|verify-failed|skipped-mixed|error)$/.test(line) || /^Summary scanned=\d+ migrated=\d+ dryRun=(true|false)$/.test(line) || line === 'Migration failed Error unknown'));
 });
 
 test('classification and injected extractor preserve all legacy field locations', async () => {
   const profile = { geminiApiKey: 'old', apiKeys: { gemini: 'older' }, preferences: { geminiApiKey: 'new', apiKeys: { gemini: dummy } } };
-  assert.ok(legacyKeys(profile).gemini === dummy && classifyUser({}, {}) === null);
+  assert.ok(legacyKeys(profile).gemini === dummy && classifyUser({}, {}) === 'no-legacy');
   const db = new FakeDb(profile); let used = false;
   assert.equal(await migrate(db, { legacyKeys: data => { used = true; return legacyKeys(data); } }), 'migrated');
   assert.ok(used && !('geminiApiKey' in db.docs.get('users/owner').preferences));
