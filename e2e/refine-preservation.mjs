@@ -60,10 +60,14 @@ try {
   assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0), true,
     'The mobile fixture must use a touch pointer');
   assert.equal(await page.evaluate(() => window.innerWidth), 390, 'The fixture must use the mobile viewport');
-  await page.getByRole('button', { name: 'Show refine & recompose panel', exact: true }).click({ timeout: 15000 });
-  const input = page.locator('textarea').first();
-  const send = page.locator('form button[type="submit"]');
-  const recompose = page.locator('button[aria-label^="Recompose image from"]');
+  const toggle = page.getByRole('button', { name: 'Show refine & recompose panel', exact: true });
+  await toggle.focus();
+  await toggle.press('Enter');
+  const panel = page.getByRole('dialog', { name: 'Refine and recompose', exact: true });
+  await panel.waitFor({ state: 'visible', timeout: 15000 });
+  const input = panel.locator('textarea').first();
+  const send = panel.locator('form button[type="submit"]');
+  const recompose = panel.locator('button[aria-label^="Recompose image from"]');
   assert.equal((await send.getAttribute('aria-disabled') === 'true'), true, 'Empty edit must not enable the send arrow');
   assert.equal((await recompose.getAttribute('aria-disabled') === 'true'), true, 'Target size must default to the source size');
 
@@ -79,7 +83,8 @@ try {
   assert.equal(await input.inputValue(), prompt, 'Retain the edit text for retry');
   assert.equal((await send.getAttribute('aria-disabled') === 'true'), true, 'Do not submit duplicate edits while busy');
   assert.deepEqual(await page.evaluate(() => window.actions), [{ kind: 'refine', text: prompt }]);
-  await send.click();
+  // Deliberately bypass aria-disabled only to exercise the duplicate-submit guard.
+  await send.click({ force: true });
   assert.equal(await page.evaluate(() => window.actions.length), 1, 'Busy click must not submit twice');
   await page.evaluate(() => window.finishRefine());
   await send.click();
@@ -155,23 +160,54 @@ try {
       'The signed-out guest must not show either startup banner');
     const controls = toolbar.locator('[data-toolbar-dropdown-trigger]');
     assert.ok(await controls.count() > 0, 'The guest toolbar must contain controls');
-    for (const control of await controls.all()) {
-      await control.scrollIntoViewIfNeeded();
-      await control.click({ trial: true });
-    }
-    if (width === 390) {
-      const scrolled = await toolbar.evaluate(region => [...region.querySelectorAll('*'), region].some(element => {
-        if (!['auto', 'scroll'].includes(getComputedStyle(element).overflowX) || element.scrollWidth <= element.clientWidth) return false;
-        element.scrollLeft = 1;
+    // A real downward wheel gesture collapses the toolbar; Home must recover it.
+    await guest.keyboard.press('Home');
+    await guest.waitForFunction(() => window.scrollY <= 8);
+    await guest.mouse.move(width / 2, 830);
+    assert.equal(await guest.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('[data-toolbar-region]'),
+      { x: width / 2, y: 830 }), false, 'Scroll recovery must start outside the toolbar');
+    await guest.mouse.wheel(0, 300);
+    await guest.waitForFunction(() => !!document.querySelector('[data-toolbar-dropdown-trigger]')?.closest('[inert]'));
+    await guest.keyboard.press('Home');
+    await guest.waitForFunction(() => window.scrollY <= 8);
+    await guest.keyboard.press('Home');
+    await guest.waitForFunction(() => {
+      const control = document.querySelector('[data-toolbar-dropdown-trigger]');
+      return control && !control.closest('[inert]');
+    });
+
+    const overflow = await toolbar.evaluate(region => {
+      const scrollers = [...region.querySelectorAll('*'), region].filter(element =>
+        ['auto', 'scroll'].includes(getComputedStyle(element).overflowX) && element.scrollWidth > element.clientWidth);
+      return scrollers.map(element => {
+        element.scrollLeft = element.scrollWidth;
         const moved = element.scrollLeft > 0;
         element.scrollLeft = 0;
         return moved;
-      }));
-      assert.equal(scrolled, true, 'The mobile guest toolbar must scroll horizontally');
+      });
+    });
+    assert.ok(overflow.every(Boolean), 'Any overflowing toolbar container must scroll horizontally');
+    for (const control of await controls.all()) {
+      await control.scrollIntoViewIfNeeded();
+      await control.click({ trial: true });
+      await control.focus();
+      assert.equal(await control.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        if (document.activeElement !== element || rect.left < 0 || rect.right > window.innerWidth
+          || rect.top < 0 || rect.bottom > window.innerHeight) return false;
+        for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+          if (!['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(parent).overflowX)) continue;
+          const bounds = parent.getBoundingClientRect();
+          if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1) return false;
+        }
+        return true;
+      }), true, 'Every toolbar control must fit, remain unclipped and accept focus after recovery');
     }
+    assert.equal(await guest.getByText(/Guest credits are temporarily unavailable|couldn't check for a saved session/i).count(), 0,
+      'Neither startup banner may appear after toolbar recovery');
     await guest.screenshot({ path: `verify/run4/guest-toolbar-${width}.png`, fullPage: true });
     assert.deepEqual(guestErrors, [], 'The guest studio must not raise page errors');
-    console.log(`PASS: guest toolbar reachable and both startup banners absent at ${width}px`);
+    console.log(`PASS: guest toolbar wheel/Home recovery, ${overflow.length ? 'horizontal scrolling' : 'controls fit'}, reachability and both startup banners absent at ${width}px`);
     await guest.close();
   }
 } finally {

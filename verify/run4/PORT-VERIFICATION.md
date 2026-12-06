@@ -1,7 +1,8 @@
 # Run 4 port decision and verification
 
 Base and origin/main: 51f8d03. Branch: fix/pt-key-stage2-run4.
-This correction started at harness commit 08ddb4f. The builder made no commits.
+This second scoped correction started at harness commit 71230d5. The builder
+made no commits. Only the browser test and this note changed.
 Captured patch SHA-256 prefix e484629fa335d0d1 matches the run prompt.
 
 Ported the reviewed fixed-message OpenAI mapper verbatim, localized refine guidance,
@@ -46,35 +47,49 @@ Commands and results:
 - Root has no lint script. npm run check:no-native-selects: PASS.
 - node --check e2e/refine-preservation.mjs: PASS.
 - git diff --check: PASS.
-- Public HTTPS GET of the live root: HTTP 200 with the exact expected app title.
+- The earlier run recorded HTTP 200 with the exact expected live app title.
+  This second scoped correction did not repeat the public-site probe.
 
-Scoped browser-fixture correction: added a mobile viewport declaration, a sized
-flex parent matching the preview's layout contract, and a 390x844 browser context
-with isMobile and hasTouch enabled. Runtime assertions require a coarse touch
-pointer and a 390px layout viewport. All product controls use normal clicks,
-including the busy-state duplicate submission check. Every existing behavior
-assertion is preserved. No app source was changed in this correction.
+Second scoped browser correction: preserved the viewport meta tag, sized flex
+parent and coarse-touch 390x844 context. The panel toggle now receives focus and
+Enter, followed by a bounded visible-dialog wait before locating descendants.
+There is no forced opening pointer click or DOM event dispatch. The busy-state
+negative test alone uses send.click({ force: true }) to exercise the handler's
+duplicate-submit guard despite aria-disabled. It still requires exactly one
+action. Enabled controls use normal interaction. All other behavior assertions,
+including retained text, retry, modal keyboard submit, explicit recompose,
+source-size default and the visible 12px minimum, remain in the committed script.
+No application source was changed.
 
 The same script now opens the real App at the local root for guest checks at
 390 and 1280. Before rendering, it replaces auth observation, anonymous-session
 setup, resource loading and guest-credit loading with local mocks. It never
 invokes a real anonymous sign-in. Each page aborts every request outside its
 local Vite origin, covering HTTPS and external HTTP. It asserts absence of both
-#105 banner strings, checks toolbar control reachability with trial clicks,
-requires horizontal toolbar scrolling at 390, and checks for page errors.
+#105 banner strings before and after recovery, and checks for page errors.
+At both widths, a genuine downward wheel gesture outside the toolbar must
+collapse it. Home navigation returns to the top and restores the controls.
+Only containers that actually overflow must scroll horizontally. Every control
+must then accept a trial click and keyboard focus, fit inside the viewport and
+remain unclipped by horizontal overflow ancestors. A toolbar whose icons fit
+is valid. This removes the invented requirement that 390px must overflow.
 It writes the two refine screenshots and guest-toolbar-390.png and
 guest-toolbar-1280.png under verify/run4 only after reaching their checks.
 
-Final browser evidence in this builder sandbox: the corrected script was
-attempted with system Chrome and the installed Playwright headless shell.
-Both browsers exited before any page opened. System Chrome exited with SIGABRT.
+Final browser evidence in this builder sandbox: the actual committed script
+was attempted once with system Chrome. Chrome exited with SIGABRT before any
+page opened. No diagnostic variant or repeat browser launch was attempted.
 No screenshots exist in verify/run4. The refine flow, rendered font sizes,
-horizontal guest toolbar scrolling, control reachability and banner checks
-remain UNVERIFIED here. The supervisor's earlier pointer-interception failure
-is evidence from the old desktop-context fixture, not a successful run of this
-correction. A browser-capable checker or supervisor must run
+conditional horizontal scrolling, wheel/Home recovery, control reachability
+and banner checks remain UNVERIFIED here. Sonnet must execute the actual
+committed script in a browser-capable environment:
 node e2e/refine-preservation.mjs and inspect all four screenshots. No visual
 PASS or deterministic browser success is claimed by this note.
+
+FOLLOWUPS: ActionButton is declared inside ImageDisplay and remounts on render.
+The reported lost pointer activation belongs to a separate product followup.
+This correction uses accessible keyboard activation and leaves that source
+unchanged. If the dialog never appears, the committed browser test fails.
 
 SIGNIN, KEYFLOW and STRANGER live checks are N/A under the guest-only owner rule.
 The emulator auth flow was not run because there is no test-account opt-in.
@@ -95,12 +110,15 @@ checker. No review is yet claimed and no review was launched by the builder.
 This future review is not a checker prerequisite. Shipping still requires its
 later PASS and the supervisor's verification of that review artifact.
 
-The commands listed above were rerun for this correction and passed, including
+The local commands listed above were rerun for this second correction and passed, including
 427 root tests, 226 Functions tests, typecheck, build, Functions build and lint,
-the native-select check, script syntax check and diff whitespace check. The
-public root was probed again: HTTP 200 and the exact expected app title matched.
-Logs were redacted before writing to /private/tmp/pt-run4-test.log,
-/private/tmp/pt-run4-typecheck.log and /private/tmp/pt-run4-build.log.
+the native-select check, script syntax check and diff whitespace check.
+Logs were redacted before writing to /private/tmp/pt-run4-correction2-tests.log,
+/private/tmp/pt-run4-correction2-types.log, /private/tmp/pt-run4-correction2-build.log,
+/private/tmp/pt-run4-correction2-functions-build.log,
+/private/tmp/pt-run4-correction2-functions-lint.log and
+/private/tmp/pt-run4-correction2-browser.log. The browser command exited 1 at
+launch. The other listed gates exited 0. Root has no lint script.
 Only e2e/refine-preservation.mjs and this tracked verification note changed in
 this correction. No configuration, dependency or application files changed.
 This note stays in verify/run4 because writing .harness-runs is prohibited.
