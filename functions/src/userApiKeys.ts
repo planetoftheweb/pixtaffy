@@ -7,6 +7,7 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 import { defineSecret } from 'firebase-functions/params';
 import { onCall, HttpsError, CallableRequest } from 'firebase-functions/v2/https';
 import { GoogleGenAI } from '@google/genai';
+import { warn } from 'firebase-functions/logger';
 
 export const USER_API_KEYS_ENCRYPTION_KEY = defineSecret('USER_API_KEYS_ENCRYPTION_KEY');
 export interface EncryptedKey { iv: string; authTag: string; ciphertext: string; keyVersion: number; last4: string }
@@ -128,6 +129,71 @@ export const clearUserApiKeys = onCall(options, async request => {
   return mutate(target, undefined, undefined, target !== uid);
 });
 
+// Only errors constructed here may carry provider metadata to the client or logs.
+// Never copy provider messages: they can echo keys, headers, or private prompts.
+class UserKeyProviderError extends HttpsError {}
+async function openAIProviderError(response: Response): Promise<UserKeyProviderError> {
+  const body = await response.json().catch(() => null) as any;
+  const knownCodes = new Set([
+    'invalid_api_key', 'permission_denied', 'model_not_found', 'insufficient_quota',
+    'billing_hard_limit_reached', 'billing_limit_user_error', 'rate_limit_exceeded',
+    'content_policy_violation', 'moderation_blocked', 'invalid_value', 'invalid_request_error',
+  ]);
+  const providerCode = [body?.error?.code, body?.error?.type]
+    .find(value => typeof value === 'string' && knownCodes.has(value));
+  const status = response.status;
+  let code: HttpsError['code'] = 'internal';
+  let message = 'OpenAI could not complete this image request. Try again.';
+  if (providerCode === 'insufficient_quota') {
+    code = 'resource-exhausted';
+    message = 'Your OpenAI account has no remaining quota. Check your OpenAI billing balance and project budget.';
+  } else if (providerCode === 'billing_hard_limit_reached' || providerCode === 'billing_limit_user_error') {
+    code = 'resource-exhausted';
+    message = 'Your OpenAI billing limit has been reached. Check the limits in your OpenAI dashboard.';
+  } else if (providerCode === 'content_policy_violation' || providerCode === 'moderation_blocked') {
+    code = 'failed-precondition';
+    message = 'OpenAI blocked this image request under its content policy. Adjust the prompt and try again.';
+  } else if (status === 401 || providerCode === 'invalid_api_key') {
+    code = 'failed-precondition';
+    message = 'OpenAI rejected your saved API key. Check the OpenAI key in Settings.';
+  } else if (status === 403) {
+    code = 'permission-denied';
+    message = 'OpenAI denied access to this image request. Check your project permissions and model access.';
+  } else if (status === 404 || providerCode === 'model_not_found') {
+    code = 'failed-precondition';
+    message = 'The selected OpenAI image model is unavailable for your project. Check model access or select another model.';
+  } else if (status === 429 || providerCode === 'rate_limit_exceeded') {
+    code = 'resource-exhausted';
+    message = 'OpenAI hit a rate limit. Wait a moment and try again.';
+  } else if (status === 408 || status === 504) {
+    code = 'deadline-exceeded';
+    message = 'OpenAI timed out while processing this image. Try again in a moment.';
+  } else if (status >= 500) {
+    code = 'unavailable';
+    message = 'OpenAI image generation is temporarily unavailable. Wait a moment and try again.';
+  } else if (status === 413) {
+    code = 'invalid-argument';
+    message = 'The source image is too large for OpenAI. Try a smaller image.';
+  } else if (status === 400 || status === 422) {
+    code = 'invalid-argument';
+    const param = body?.error?.param;
+    const settings = new Map([
+      ['size', 'image size'], ['quality', 'image quality'], ['background', 'background'],
+      ['model', 'model'], ['image', 'source image'], ['image[]', 'source image'],
+    ]);
+    const setting = typeof param === 'string' ? settings.get(param) : undefined;
+    message = setting
+      ? `OpenAI rejected the ${setting} setting. Try a different setting or model.`
+      : 'OpenAI rejected this image request. Try a different image, prompt, or generation setting.';
+  }
+  const requestId = response.headers.get('x-request-id');
+  return new UserKeyProviderError(code, message, {
+    provider: 'openai', providerStatus: status,
+    ...(providerCode ? { providerCode } : {}),
+    ...(requestId && /^req_[a-f0-9]{16,64}$/i.test(requestId) ? { providerRequestId: requestId } : {}),
+  });
+}
+
 export const generateWithUserKey = onCall(options, async request => {
   const uid = await enabled(request, 'userkey-generate');
   const { model: rawModel = 'gemini', action = 'generate', prompt = '', config = {}, context = {}, image, svg, systemPrompt = '', quality = 'auto', background = 'auto', complexity } = request.data || {};
@@ -136,10 +202,25 @@ export const generateWithUserKey = onCall(options, async request => {
     throw new HttpsError('invalid-argument', 'Unsupported model.');
   }
   if (!['generate', 'refine', 'style', 'models'].includes(action)) throw new HttpsError('invalid-argument', 'Unsupported operation.');
+  if (action === 'refine' && (typeof prompt !== 'string' || !prompt.trim())) {
+    throw new HttpsError('invalid-argument', 'Enter the change you want to make before refining.');
+  }
   const key = await resolveUserApiKey(uid, model);
   if (!key) throw new HttpsError('failed-precondition', 'Configure a provider key in Settings.');
   try {
-    const fullPrompt = `${action === 'refine' ? 'Edit the supplied image. Preserve existing content unless the request requires a change.' : ''}\n${request.data?.options?.forceAspectOnlyEdit ? 'Change only the canvas aspect ratio. Preserve the illustration and recompose without padding.' : ''}\n${systemPrompt}\n${prompt || config.prompt || ''}\nDesign settings: ${JSON.stringify(config)}\nDesign context: ${JSON.stringify(context)}${action === 'style' ? '\nUse the attached image as a style reference for a new composition.' : ''}`;
+    const recompose = request.data?.options?.forceAspectOnlyEdit === true;
+    const fullPrompt = action === 'refine' ? [
+      systemPrompt ? `General guidance for changed pixels only: ${systemPrompt}` : '',
+      'Edit the input image with minimal, localized changes. The supplied image is the source of truth.',
+      'Preserve composition, framing, subjects, poses, facial identity, layout, logos, lighting, typography, and illustration style unless the user explicitly asks to change them.',
+      'Preserve all existing text verbatim except the specific text the user asks to remove or replace.',
+      recompose
+        ? `Recompose only the canvas aspect ratio from ${request.data?.previousAspectRatio || 'the source ratio'} to ${config.aspectRatio}. Preserve the illustration and wording; recompose without padding.`
+        : `Keep the canvas at ${config.aspectRatio || 'the source aspect ratio'}. Do not resize, recompose, redraw, or restyle unrelated areas. Apply only the requested change.`,
+      request.data?.options?.forceFillCanvas ? 'Fill the canvas without blank margins, border frames, or padded sidebars.' : '',
+      `User request: ${prompt.trim()}`,
+    ].filter(Boolean).join('\n\n')
+      : `\n${request.data?.options?.forceAspectOnlyEdit ? 'Change only the canvas aspect ratio. Preserve the illustration and recompose without padding.' : ''}\n${systemPrompt}\n${prompt || config.prompt || ''}\nDesign settings: ${JSON.stringify(config)}\nDesign context: ${JSON.stringify(context)}${action === 'style' ? '\nUse the attached image as a style reference for a new composition.' : ''}`;
     let base64Data: string | undefined, mimeType = 'image/png';
     if (model.startsWith('openrouter')) {
       if (action === 'models') {
@@ -169,7 +250,7 @@ export const generateWithUserKey = onCall(options, async request => {
         body = JSON.stringify({ model: apiModel, prompt: fullPrompt, size, quality: safeQuality, background, ...(validComplexity ? { complexity } : {}) });
       }
       const response = await fetch(`https://api.openai.com/v1/images/${image ? 'edits' : 'generations'}`, { method: 'POST', headers, body });
-      if (!response.ok) throw new Error('Provider failure');
+      if (!response.ok) throw await openAIProviderError(response);
       base64Data = ((await response.json()) as any).data?.[0]?.b64_json;
     } else {
       const isSvg = model === 'gemini-svg';
@@ -187,9 +268,15 @@ export const generateWithUserKey = onCall(options, async request => {
     }
     if (!base64Data) throw new Error('Missing image');
     return { base64Data, mimeType };
-  } catch {
-    // Provider errors can contain credentials or request headers. Never forward them.
-    throw new HttpsError('internal', 'The provider could not complete this request. Check your key and model access.');
+  } catch (error) {
+    const safeError = error instanceof UserKeyProviderError ? error
+      : new HttpsError('internal', 'PixTaffy could not complete this generation. Try again.');
+    warn('User-key generation failed', {
+      provider: model.startsWith('openai') ? 'openai' : model.startsWith('openrouter') ? 'openrouter' : 'gemini',
+      action, code: safeError.code,
+      ...(error instanceof UserKeyProviderError ? error.details as Record<string, unknown> : {}),
+    });
+    throw safeError;
   }
 });
 

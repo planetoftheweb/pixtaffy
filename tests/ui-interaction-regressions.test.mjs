@@ -1193,6 +1193,7 @@ test('all newly converted buttons have conditional reason spans, sibling Tips an
     autoSelecting: true, stopIndex: 0, stops: ['one'], naming: true, userId: null,
     isSavingPreset: true, presetNameDraft: '', isPromptImageAnalyzing: true, isAnalyzing: true,
     userTeams: [], newItemName: '', isDisabled: true, canGoNewer: false, canGoOlder: false,
+    applyRefinementDisabled: true, applyRefinementTip: 'Wait for the request to finish',
     refinementInput: '', canResizeToSelected: false, refinementControlsLocked: true, rerunDraft: '', onRerun: undefined,
     isSubmittingInstructions: true, isSubmittingRename: true, renameDraft: '', isUpdating: true, isApplied: true,
     loading: true, billing: { plan: 'pro' }, folderBusy: true, newFolderDraft: '', tileDownloadBusy: true,
@@ -1373,4 +1374,32 @@ test('every armed-delete consumer disarms on focus departure, preserving explici
   assert.equal(buttons, 10);
   assert.equal((settingsPrimitives.match(/if \(!event.currentTarget.contains\(event.relatedTarget\)\) confirm.reset\(\)/g) || []).length, 2,
     'settings confirmation panels disarm when focus leaves the whole panel, not while moving to Confirm');
+});
+
+test('refine submit retains text, blocks empty and busy edits, and never silently recomposes', () => {
+  const source = readFileSync(new URL('../components/ImageDisplay.tsx', import.meta.url), 'utf8');
+  const tree = parseTsx('ImageDisplay.tsx', source);
+  const submit = localExpression(tree, 'submitRefinement');
+  assert.doesNotMatch(submit.getText(), /setRefinementInput|handleResizeCanvasClick/);
+  for (const locked of [false, true]) for (const input of ['', '  ', ' remove reference ']) {
+    const calls = [];
+    const bindings = {
+      refinementControlsLocked: locked, refinementInput: input,
+      cleanupRefinementPromptForSubmission: text => text.trim(),
+      setAiBusySource: value => calls.push(value), onRefine: value => calls.push(value),
+    };
+    assert.equal(evaluateExpression(submit, bindings)(), !locked && !!input.trim());
+    assert.deepEqual(calls, !locked && input.trim() ? ['refine', input.trim()] : []);
+    assert.equal(evaluateExpression(localExpression(tree, 'applyRefinementDisabled'), {
+      refinementInput: input, refinementControlsLocked: locked, canResizeToSelected: true,
+    }), locked || !input.trim());
+  }
+  const lock = localExpression(tree, 'refinementControlsLocked');
+  assert.equal(evaluateExpression(lock, {
+    isRefining: true, isAnalyzingRefinePrompt: false, isResizingCanvas: false, isExpandingRefinement: false,
+  }), true);
+  assert.equal(evaluateExpression(localExpression(tree, 'defaultTarget'), {
+    normalizedOptions: ['1:1', '16:9'], source: '16:9',
+  }), '16:9');
+  assert.match(source, /return defaultTarget;/);
 });
