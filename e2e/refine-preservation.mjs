@@ -21,7 +21,7 @@ let browser;
 try {
   await server.listen();
   const origin = server.resolvedUrls.local[0];
-  const fixture = await server.transformIndexHtml('/index.html', `<!doctype html><html class="dark"><head></head><body style="padding:12px"><div id="root"></div><script type="module">
+  const fixture = await server.transformIndexHtml('/index.html', `<!doctype html><html class="dark"><head><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head><body style="padding:12px"><div id="root" style="height:calc(100dvh - 24px);display:flex;flex-direction:column"></div><script type="module">
     import React, { useState } from 'react';
     import { createRoot } from 'react-dom/client';
     import { ImageDisplay } from '/components/ImageDisplay.tsx';
@@ -49,12 +49,17 @@ try {
   </script></body></html>`);
   browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
     ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : { channel: 'chrome' }) });
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('https://**/*', route => route.abort());
+  // Only this local Vite origin is reachable, including from guest service mocks.
+  await page.route('**/*', route => route.request().url().startsWith(origin)
+    ? route.continue() : route.abort());
   await page.route(origin, route => route.fulfill({ contentType: 'text/html', body: fixture }));
   await page.goto(origin);
+  assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches && navigator.maxTouchPoints > 0), true,
+    'The mobile fixture must use a touch pointer');
+  assert.equal(await page.evaluate(() => window.innerWidth), 390, 'The fixture must use the mobile viewport');
   await page.getByRole('button', { name: 'Show refine & recompose panel', exact: true }).click({ timeout: 15000 });
   const input = page.locator('textarea').first();
   const send = page.locator('form button[type="submit"]');
@@ -74,7 +79,7 @@ try {
   assert.equal(await input.inputValue(), prompt, 'Retain the edit text for retry');
   assert.equal((await send.getAttribute('aria-disabled') === 'true'), true, 'Do not submit duplicate edits while busy');
   assert.deepEqual(await page.evaluate(() => window.actions), [{ kind: 'refine', text: prompt }]);
-  await send.click({ force: true });
+  await send.click();
   assert.equal(await page.evaluate(() => window.actions.length), 1, 'Busy click must not submit twice');
   await page.evaluate(() => window.finishRefine());
   await send.click();
@@ -113,6 +118,62 @@ try {
   await page.screenshot({ path: 'verify/run4/refine-390-light.png' });
   assert.deepEqual(errors, []);
   console.log('PASS: empty submit, source-size default, retained retry text, busy lock, modal keyboard submit, and explicit recompose');
+  await page.close();
+
+  const guestFixture = await server.transformIndexHtml('/index.html', `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0" /></head><body><div id="root"></div><script type="module">
+    import React from 'react';
+    import { createRoot } from 'react-dom/client';
+    import App from '/App.tsx';
+    import { authService } from '/services/authService.ts';
+    import { resourceService } from '/services/resourceService.ts';
+    import { billingService } from '/services/billingService.ts';
+    import { BRAND_COLORS, VISUAL_STYLES, GRAPHIC_TYPES, ASPECT_RATIOS } from '/constants.ts';
+    import '/index.css';
+    // Resolve a signed-out guest locally without invoking Firebase Auth or Firestore.
+    authService.onAuthStateChange = callback => {
+      const timer = setTimeout(() => { callback(null); window.guestResolved = true; }, 0);
+      return () => clearTimeout(timer);
+    };
+    authService.ensureAnonymousSession = async () => null;
+    resourceService.getAllResources = async () => ({ brandColors: BRAND_COLORS, visualStyles: VISUAL_STYLES, graphicTypes: GRAPHIC_TYPES, aspectRatios: ASPECT_RATIOS });
+    billingService.getGuestCreditState = async () => ({ balanceMilliCredits: 2000 });
+    localStorage.setItem('pixtaffy_prefer_studio', 'true');
+    createRoot(document.getElementById('root')).render(React.createElement(App));
+  </script></body></html>`);
+  for (const width of [390, 1280]) {
+    const guest = await browser.newPage({ viewport: { width, height: 844 }, isMobile: width === 390, hasTouch: width === 390 });
+    const guestErrors = [];
+    guest.on('pageerror', () => guestErrors.push('pageerror'));
+    await guest.route('**/*', route => route.request().url().startsWith(origin)
+      ? route.continue() : route.abort());
+    await guest.route(origin, route => route.fulfill({ contentType: 'text/html', body: guestFixture }));
+    await guest.goto(origin);
+    await guest.waitForFunction(() => window.guestResolved === true);
+    const toolbar = guest.locator('[data-toolbar-region]');
+    await toolbar.waitFor({ state: 'visible' });
+    assert.equal(await guest.getByText(/Guest credits are temporarily unavailable|couldn't check for a saved session/i).count(), 0,
+      'The signed-out guest must not show either startup banner');
+    const controls = toolbar.locator('[data-toolbar-dropdown-trigger]');
+    assert.ok(await controls.count() > 0, 'The guest toolbar must contain controls');
+    for (const control of await controls.all()) {
+      await control.scrollIntoViewIfNeeded();
+      await control.click({ trial: true });
+    }
+    if (width === 390) {
+      const scrolled = await toolbar.evaluate(region => [...region.querySelectorAll('*'), region].some(element => {
+        if (!['auto', 'scroll'].includes(getComputedStyle(element).overflowX) || element.scrollWidth <= element.clientWidth) return false;
+        element.scrollLeft = 1;
+        const moved = element.scrollLeft > 0;
+        element.scrollLeft = 0;
+        return moved;
+      }));
+      assert.equal(scrolled, true, 'The mobile guest toolbar must scroll horizontally');
+    }
+    await guest.screenshot({ path: `verify/run4/guest-toolbar-${width}.png`, fullPage: true });
+    assert.deepEqual(guestErrors, [], 'The guest studio must not raise page errors');
+    console.log(`PASS: guest toolbar reachable and both startup banners absent at ${width}px`);
+    await guest.close();
+  }
 } finally {
   await browser?.close();
   await server.close();

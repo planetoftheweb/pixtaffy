@@ -1,6 +1,7 @@
 # Run 4 port decision and verification
 
-Base and origin/main: 51f8d03. Branch: fix/pt-key-stage2-run4. No commits were made.
+Base and origin/main: 51f8d03. Branch: fix/pt-key-stage2-run4.
+This correction started at harness commit 08ddb4f. The builder made no commits.
 Captured patch SHA-256 prefix e484629fa335d0d1 matches the run prompt.
 
 Ported the reviewed fixed-message OpenAI mapper verbatim, localized refine guidance,
@@ -47,15 +48,33 @@ Commands and results:
 - git diff --check: PASS.
 - Public HTTPS GET of the live root: HTTP 200 with the exact expected app title.
 
-Local browser limitation: node e2e/refine-preservation.mjs was attempted with
-system Chrome and the installed Playwright headless shell. Both exited before
-opening a page with SIGABRT or SIGTRAP; cleanup reported EPERM. No screenshots
-could be captured. The 390px refine flow, rendered font sizes, and guest toolbar
-and #105 banner checks at 390px and 1280px remain UNVERIFIED. The adapted script
-uses current source accessible names, aria-disabled checks, synthetic process
-configuration, and aborts all external HTTPS. A browser-capable checker must run
-it to produce refine-390-dark.png and refine-390-light.png. The guest toolbar
-screenshots also remain outstanding. No successful visual check is claimed.
+Scoped browser-fixture correction: added a mobile viewport declaration, a sized
+flex parent matching the preview's layout contract, and a 390x844 browser context
+with isMobile and hasTouch enabled. Runtime assertions require a coarse touch
+pointer and a 390px layout viewport. All product controls use normal clicks,
+including the busy-state duplicate submission check. Every existing behavior
+assertion is preserved. No app source was changed in this correction.
+
+The same script now opens the real App at the local root for guest checks at
+390 and 1280. Before rendering, it replaces auth observation, anonymous-session
+setup, resource loading and guest-credit loading with local mocks. It never
+invokes a real anonymous sign-in. Each page aborts every request outside its
+local Vite origin, covering HTTPS and external HTTP. It asserts absence of both
+#105 banner strings, checks toolbar control reachability with trial clicks,
+requires horizontal toolbar scrolling at 390, and checks for page errors.
+It writes the two refine screenshots and guest-toolbar-390.png and
+guest-toolbar-1280.png under verify/run4 only after reaching their checks.
+
+Final browser evidence in this builder sandbox: the corrected script was
+attempted with system Chrome and the installed Playwright headless shell.
+Both browsers exited before any page opened. System Chrome exited with SIGABRT.
+No screenshots exist in verify/run4. The refine flow, rendered font sizes,
+horizontal guest toolbar scrolling, control reachability and banner checks
+remain UNVERIFIED here. The supervisor's earlier pointer-interception failure
+is evidence from the old desktop-context fixture, not a successful run of this
+correction. A browser-capable checker or supervisor must run
+node e2e/refine-preservation.mjs and inspect all four screenshots. No visual
+PASS or deterministic browser success is claimed by this note.
 
 SIGNIN, KEYFLOW and STRANGER live checks are N/A under the guest-only owner rule.
 The emulator auth flow was not run because there is no test-account opt-in.
@@ -70,8 +89,18 @@ repository configuration. Safe-bin PATH, the Node spawn shim and output redactio
 were used for verification child commands. No credential files were inspected
 for credentials and no environment contents were dumped.
 
-Harness gates, the independent checker and the single full origin/main...HEAD
-report-only review remain harness responsibilities. No duplicate review was
-started. HEAD remains at the base, so the harness must commit the working diff
-before reviewing that revision range. This note is placed in verify/run4 for
-collection by the harness because writing .harness-runs is expressly prohibited.
+E19: PASS / deferred-to-harness. The single full origin/main...HEAD Opus
+report-only review belongs to the next harness phase after the final Sonnet
+checker. No review is yet claimed and no review was launched by the builder.
+This future review is not a checker prerequisite. Shipping still requires its
+later PASS and the supervisor's verification of that review artifact.
+
+The commands listed above were rerun for this correction and passed, including
+427 root tests, 226 Functions tests, typecheck, build, Functions build and lint,
+the native-select check, script syntax check and diff whitespace check. The
+public root was probed again: HTTP 200 and the exact expected app title matched.
+Logs were redacted before writing to /private/tmp/pt-run4-test.log,
+/private/tmp/pt-run4-typecheck.log and /private/tmp/pt-run4-build.log.
+Only e2e/refine-preservation.mjs and this tracked verification note changed in
+this correction. No configuration, dependency or application files changed.
+This note stays in verify/run4 because writing .harness-runs is prohibited.
