@@ -432,7 +432,7 @@ test('primary actions are teal with dark text while folder deletion stays red', 
   const refine = image.slice(image.indexOf('group/tip relative h-11 w-11'), image.indexOf('group/tip relative h-11 w-11') + 700);
   assert.match(refine, primary);
   assert.doesNotMatch(refine, /text-white|bg-brand-red|shadow-brand-red/);
-  const submit = image.slice(image.indexOf("aria-disabled={(!refinementInput.trim()"), image.indexOf("aria-disabled={(!refinementInput.trim()") + 900);
+  const submit = image.slice(image.indexOf("aria-disabled={applyRefinementDisabled}"), image.indexOf("aria-disabled={applyRefinementDisabled}") + 900);
   assert.match(submit, primary);
   assert.doesNotMatch(submit, /text-white|bg-brand-red/);
   const folderDelete = gallery.match(/className=\{`([^`]+)`\}\s*>\s*Delete folder/)[1];

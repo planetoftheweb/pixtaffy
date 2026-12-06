@@ -337,7 +337,7 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   const [resizeAspectRatio, setResizeAspectRatio] = useState('');
   /** True while refine / analysis / expand / recompose is in flight. */
   const refinementControlsLocked =
-    isAnalyzingRefinePrompt || isResizingCanvas || isExpandingRefinement;
+    isRefining || isAnalyzingRefinePrompt || isResizingCanvas || isExpandingRefinement;
   /** Any AI call in flight — drives the red "working" state on the AI
    * toolbar buttons so it's obvious work is running. */
   const aiBusy = isRefining || refinementControlsLocked;
@@ -1503,26 +1503,20 @@ ${version.svgCode}
     return normalized.replace(/\s+/g, ' ').trim();
   };
 
-  const submitRefinementOrResize = (): boolean => {
+  const submitRefinement = (): boolean => {
+    if (refinementControlsLocked) return false;
     const preparedInput = cleanupRefinementPromptForSubmission(refinementInput);
-    if (preparedInput) {
-      setAiBusySource('refine');
-      onRefine(preparedInput);
-      setRefinementInput('');
-      return true;
-    }
-    if (canResizeToSelected) {
-      setAiBusySource('refine');
-      void handleResizeCanvasClick();
-      return true;
-    }
-    return false;
+    if (!preparedInput) return false;
+    setAiBusySource('refine');
+    onRefine(preparedInput);
+    // Keep the request available for corrections and retries after a failure.
+    return true;
   };
 
   const handleRefineSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (applyRefinementDisabled) return;
-    submitRefinementOrResize();
+    submitRefinement();
   };
 
   const isSubmitShortcut = (event: React.KeyboardEvent<HTMLTextAreaElement>): boolean =>
@@ -1531,13 +1525,13 @@ ${version.svgCode}
   const handleInlinePromptKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!isSubmitShortcut(event)) return;
     event.preventDefault();
-    submitRefinementOrResize();
+    submitRefinement();
   };
 
   const handleModalPromptKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (!isSubmitShortcut(event)) return;
     event.preventDefault();
-    if (submitRefinementOrResize()) {
+    if (submitRefinement()) {
       setIsPromptEditorOpen(false);
     }
   };
@@ -1745,13 +1739,13 @@ ${version.svgCode}
       .filter(Boolean);
     if (normalizedOptions.length === 0) return;
 
-    const firstDifferent = normalizedOptions.find((value) => value !== source) || normalizedOptions[0];
+    const defaultTarget = normalizedOptions.includes(source) ? source : normalizedOptions[0];
     setResizeAspectRatio((current) => {
       const normalizedCurrent = normalizeAspectRatio(current);
       if (normalizedCurrent && normalizedOptions.includes(normalizedCurrent)) {
         return normalizedCurrent;
       }
-      return firstDifferent;
+      return defaultTarget;
     });
   }, [generation?.id, generation?.config.aspectRatio, version?.id, version?.aspectRatio, resizeAspectRatios]);
 
@@ -1802,9 +1796,9 @@ ${version.svgCode}
   const recomposeDisabled = refinementControlsLocked || !canResizeToSelected;
   const recomposeTip = refinementControlsLocked ? 'Wait for the request to finish'
     : !canResizeToSelected ? 'Select a different target size' : `Rebuilds the image for ${resizeAspectLabel} while preserving the same style and palette.`;
-  const applyRefinementDisabled = (!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked;
+  const applyRefinementDisabled = !refinementInput.trim() || refinementControlsLocked;
   const applyRefinementTip = refinementControlsLocked ? 'Wait for the request to finish'
-    : !refinementInput.trim() && !canResizeToSelected ? 'Enter a refine prompt, or choose a different target size and use Recompose' : 'Apply refine or recompose';
+    : !refinementInput.trim() ? 'Enter the change you want to make' : 'Apply image edit, keeping the current size';
   const refineModelSelectOptions: RichSelectOption[] = refineModelOptions.map((model) => ({
     value: model.id,
     label: modelLabelMap[model.id] || model.name,
@@ -2930,7 +2924,7 @@ ${version.svgCode}
                       </div>
                       <div className="px-1 pb-2 text-[12px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
                         <span>
-                          Current size: <span className="text-slate-700 dark:text-slate-300 font-medium">{resizeSourceLabel}</span>
+                          Edits keep the current size: <span className="text-slate-700 dark:text-slate-300 font-medium">{resizeSourceLabel}</span>
                         </span>
                         <button
                           type="button"
@@ -3009,11 +3003,7 @@ ${version.svgCode}
                         <span className="relative inline-flex shrink-0">
                         <button
                           type="submit"
-                          aria-label={
-                            !refinementInput.trim() && !canResizeToSelected
-                              ? 'Enter a refine prompt, or choose a different target size and use Recompose'
-                              : 'Apply refine or recompose'
-                          }
+                          aria-label="Apply image edit"
                           aria-disabled={applyRefinementDisabled}
                           aria-describedby={applyRefinementDisabled ? `${disabledTipId}-apply` : undefined}
                           className={`group/tip relative h-11 w-11 shrink-0 rounded-xl font-medium inline-flex items-center justify-center transition-all ${
@@ -3370,23 +3360,23 @@ ${version.svgCode}
               <span className="relative inline-flex">
               <button
                 type="button"
-                onClick={(event) => { if ((!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked) { event.preventDefault(); event.stopPropagation(); return; }
-                  if (submitRefinementOrResize()) {
+                onClick={(event) => { if (applyRefinementDisabled) { event.preventDefault(); event.stopPropagation(); return; }
+                  if (submitRefinement()) {
                     setIsPromptEditorOpen(false);
                   }
 
                 }}
-                aria-disabled={(!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked} aria-describedby={((!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked) ? `${unavailableId}-5` : undefined}
+                aria-disabled={applyRefinementDisabled} aria-describedby={applyRefinementDisabled ? `${unavailableId}-5` : undefined}
                 className={`min-h-11 px-4 rounded-lg text-sm font-semibold transition-colors ${
-                  (!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked
+                  applyRefinementDisabled
                     ? 'bg-gray-300 dark:bg-[#30363d] cursor-not-allowed'
                     : 'bg-brand-teal hover:bg-teal-600 text-[#0d1117]'
                 } ${FOCUS_RING}`}
               >
                 Submit
               </button>
-                <Tip text={((!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked) ? (refinementControlsLocked ? 'Wait for the current request to finish' : 'Enter a refinement or select a new size') : ('Refine image')} side="top" />
-                {((!refinementInput.trim() && !canResizeToSelected) || refinementControlsLocked) && <span id={`${unavailableId}-5`} className="sr-only">{refinementControlsLocked ? 'Wait for the current request to finish' : 'Enter a refinement or select a new size'}</span>}
+                <Tip text={applyRefinementTip} side="top" />
+                {applyRefinementDisabled && <span id={`${unavailableId}-5`} className="sr-only">{applyRefinementTip}</span>}
               </span>
             </div>
           </div>
