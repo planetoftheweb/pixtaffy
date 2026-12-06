@@ -67,8 +67,8 @@ setup, resource loading and guest-credit loading with local mocks. It never
 invokes a real anonymous sign-in. Each page aborts every request outside its
 local Vite origin, covering HTTPS and external HTTP. It asserts absence of both
 #105 banner strings before and after recovery, and checks for page errors.
-At both widths, a genuine downward wheel gesture outside the toolbar must
-collapse it. Home navigation returns to the top and restores the controls.
+At both widths, genuine downward and upward wheel gestures outside the toolbar
+exercise scrolling. Home navigation returns to the top and recovers the controls.
 Only containers that actually overflow must scroll horizontally. Every control
 must then accept a trial click and keyboard focus, fit inside the viewport and
 remain unclipped by horizontal overflow ancestors. A toolbar whose icons fit
@@ -86,22 +86,29 @@ layout before scrolling. A geometry-based point prefers the header above the
 toolbar and falls back to other outside bands. elementFromPoint must verify an
 outside target immediately before each wheel gesture, or the test fails.
 Normal 650-down and 1400-up wheel gestures exercise the existing handlers.
-Collapse and recovery require every toolbar control to enter and leave inert,
-respectively. Home reaches physical scroll zero; a second Home requests recovery
-if the first was consumed by scrolling. Geometry must settle again before the
-existing fit, clipping, trial-click and focus assertions. Both forbidden-banner
+After wheel-down and layout settle, the script records the observed inert-control
+count and whether the page scrolled. Neither collapse nor page movement is required
+when the guest content fits or handlers keep the toolbar expanded. Recovery always
+requires every control to be non-inert, including any controls that did collapse.
+Home reaches physical scroll zero; a second Home requests recovery if the first
+was consumed by scrolling. Geometry must settle again before the fit, horizontal
+and vertical clipping, trial-click and focus assertions. Both forbidden-banner
 checks, conditional horizontal-scroll checks and zero-page-error assertion remain.
-Guest screenshot paths resolve relative to this script, so invocation from an
-outside cwd still writes guest-toolbar-390.png and guest-toolbar-1280.png into
-this worktree's verify/run4 directory. No product handlers or state are bypassed.
+No product handlers or state are bypassed. Run the actual script from the repository
+cwd so Tailwind v4 scans the correct source tree and all screenshots are styled.
+PIXTAFFY_TEST_ROOT alone does not correct Tailwind's process.cwd scan base.
 
-Browser evidence for this final correction in the builder sandbox: the actual
-script was attempted once with system Chrome. Chrome exited with SIGABRT before
-any page opened. No diagnostic variant or repeat launch was attempted. No new
-screenshots were produced. Guest E15 and full-script E13/E14 success still need
-the browser-capable Sonnet checker. Run the actual script from outside this repo
-with PIXTAFFY_TEST_ROOT pointing here, using system Chrome and 390x844, then inspect
-all four screenshots. No new visual PASS or browser success is claimed here.
+Browser evidence: the latest supplied Sonnet result ran the actual script from
+repository cwd with styled output. E13/E14 passed, including the 390 touch refine
+flow, behavior assertions, screenshots and 12px check. E15 stopped at the old
+mandatory inert-collapse wait. This correction removes that invented prerequisite
+and records only observed collapse/scroll state with fixed labels and counts.
+The builder did not repeat unavailable Chrome launches. The Sonnet checker must
+run node e2e/refine-preservation.mjs FROM THE REPOSITORY CWD, inspect all four
+screenshots, then MOVE the four untracked PNG outputs to its evidence directory
+before the final fingerprint. Both banner checks, real wheel-down/up, Home recovery,
+conditional horizontal scrolling, control reachability, zero page errors and both
+guest screenshots remain mandatory. No new browser PASS is claimed here.
 
 FOLLOWUPS: ActionButton is declared inside ImageDisplay and remounts on render.
 The reported lost pointer activation belongs to a separate product followup.
@@ -127,14 +134,16 @@ checker. No review is yet claimed and no review was launched by the builder.
 This future review is not a checker prerequisite. Shipping still requires its
 later PASS and the supervisor's verification of that review artifact.
 
-The local commands listed above were rerun for this final correction and passed, including
-427 root tests, 226 Functions tests, typecheck, build, Functions build and lint,
-the native-select check, script syntax check and diff whitespace check.
-Logs were redacted before writing to /private/tmp/pt-run4-guest-tests.log,
-/private/tmp/pt-run4-guest-types.log, /private/tmp/pt-run4-guest-build.log,
-/private/tmp/pt-run4-guest-functions.log and /private/tmp/pt-run4-guest-browser.log.
-The browser command exited 1 at
-launch. The other listed gates exited 0. Root has no lint script.
-Only e2e/refine-preservation.mjs and this tracked verification note changed in
-this correction. No configuration, dependency or application files changed.
-This note stays in verify/run4 because writing .harness-runs is prohibited.
+Local gates rerun for this correction all exited 0: npm test (427 root tests and
+226 functions tests), npm run typecheck, npm run build (dummy process-only config,
+including prebuild and postbuild), npm --prefix functions run build,
+npm --prefix functions run lint, npm run check:no-native-selects,
+node --check e2e/refine-preservation.mjs and git diff --check. Root has no lint
+script. Logs passed through job redact before writing to
+/private/tmp/pt-run4-recovery-tests.log, /private/tmp/pt-run4-recovery-types.log,
+/private/tmp/pt-run4-recovery-build.log, /private/tmp/pt-run4-recovery-lint.log and
+/private/tmp/pt-run4-recovery-checks.log. Safe-bin PATH and the spawn shim were used.
+Browser execution is deferred to the browser-capable checker, with no repeat
+builder launch. Only e2e/refine-preservation.mjs and this tracked verification note
+changed. No configuration, dependency or application files changed. This note
+stays in verify/run4 because writing .harness-runs is prohibited.

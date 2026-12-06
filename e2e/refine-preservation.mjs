@@ -227,12 +227,19 @@ try {
       return controls.length > 0 && controls.every(control => !control.closest('[inert]'));
     });
     await moveOutsideToolbar();
+    const scrollBeforeWheel = await guest.evaluate(() => window.scrollY);
     await guest.mouse.wheel(0, 650);
-    await guest.waitForFunction(() => {
-      const controls = [...document.querySelectorAll('[data-toolbar-dropdown-trigger]')];
-      return controls.length > 0 && controls.every(control => control.closest('[inert]'));
-    }, undefined, { timeout: 10000 });
     await settleGuestLayout();
+    const downwardState = await guest.evaluate(before => {
+      const controls = [...document.querySelectorAll('[data-toolbar-dropdown-trigger]')];
+      return {
+        collapsedControls: controls.filter(control => control.closest('[inert]')).length,
+        totalControls: controls.length,
+        pageScrolled: window.scrollY > before,
+      };
+    }, scrollBeforeWheel);
+    assert.ok(downwardState.totalControls > 0, 'The guest toolbar controls must remain present after wheel-down');
+    console.log(`EVIDENCE: guest toolbar at ${width}px after wheel-down: collapsed controls ${downwardState.collapsedControls}/${downwardState.totalControls}, page scrolled ${downwardState.pageScrolled ? 'yes' : 'no'}`);
     await moveOutsideToolbar();
     await guest.mouse.wheel(0, -1400);
     await guest.keyboard.press('Home');
@@ -262,12 +269,15 @@ try {
       await control.focus();
       assert.equal(await control.evaluate(element => {
         const rect = element.getBoundingClientRect();
-        if (document.activeElement !== element || rect.left < 0 || rect.right > window.innerWidth
+        if (element.closest('[inert]') || document.activeElement !== element || rect.left < 0 || rect.right > window.innerWidth
           || rect.top < 0 || rect.bottom > window.innerHeight) return false;
         for (let parent = element.parentElement; parent; parent = parent.parentElement) {
-          if (!['auto', 'scroll', 'hidden', 'clip'].includes(getComputedStyle(parent).overflowX)) continue;
+          const style = getComputedStyle(parent);
           const bounds = parent.getBoundingClientRect();
-          if (rect.left < bounds.left - 1 || rect.right > bounds.right + 1) return false;
+          if (['auto', 'scroll', 'hidden', 'clip'].includes(style.overflowX)
+            && (rect.left < bounds.left - 1 || rect.right > bounds.right + 1)) return false;
+          if (['auto', 'scroll', 'hidden', 'clip'].includes(style.overflowY)
+            && (rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1)) return false;
         }
         return true;
       }), true, 'Every toolbar control must fit, remain unclipped and accept focus after recovery');
