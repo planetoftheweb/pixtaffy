@@ -153,28 +153,97 @@ try {
       ? route.continue() : route.abort());
     await guest.route(origin, route => route.fulfill({ contentType: 'text/html', body: guestFixture }));
     await guest.goto(origin);
-    await guest.waitForFunction(() => window.guestResolved === true);
+    await guest.getByRole('heading', { name: 'PixTaffy studio', exact: true }).waitFor({ state: 'attached', timeout: 15000 })
+      .catch(() => assert.fail('The signed-out studio did not become ready'));
     const toolbar = guest.locator('[data-toolbar-region]');
     await toolbar.waitFor({ state: 'visible' });
+    const settleGuestLayout = async () => {
+      await guest.evaluate(async () => {
+        await Promise.race([
+          document.fonts.ready,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('Guest fonts did not become ready')), 10000)),
+        ]);
+        await new Promise((resolve, reject) => {
+          const started = performance.now();
+          let previous = '';
+          let stableSince = started;
+          const check = () => {
+            const region = document.querySelector('[data-toolbar-region]');
+            const rect = region?.getBoundingClientRect();
+            const snapshot = JSON.stringify([rect?.x, rect?.y, rect?.width, rect?.height, window.scrollY,
+              document.documentElement.scrollHeight]);
+            const now = performance.now();
+            const transitioning = document.getAnimations().some(animation =>
+              animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity);
+            if (snapshot !== previous || transitioning) {
+              stableSince = now;
+              previous = snapshot;
+            }
+            if (rect && now - stableSince >= 500) return resolve();
+            if (now - started >= 10000) return reject(new Error('Guest layout did not settle'));
+            requestAnimationFrame(check);
+          };
+          requestAnimationFrame(check);
+        });
+      });
+    };
+    const moveOutsideToolbar = async () => {
+      const point = await toolbar.evaluate(region => {
+        const rect = region.getBoundingClientRect();
+        // Prefer the header above the toolbar, then try the other outside bands.
+        const candidates = [
+          { x: innerWidth / 2, y: Math.min(rect.top, innerHeight) / 2 },
+          { x: innerWidth / 2, y: (Math.max(0, rect.bottom) + innerHeight) / 2 },
+          { x: rect.left / 2, y: innerHeight / 2 },
+          { x: (rect.right + innerWidth) / 2, y: innerHeight / 2 },
+        ];
+        return candidates.find(({ x, y }) => {
+          if (x <= 0 || x >= innerWidth || y <= 0 || y >= innerHeight) return false;
+          const target = document.elementFromPoint(x, y);
+          return target && !target.closest('[data-toolbar-region], input, textarea, select, [contenteditable], [role="dialog"]');
+        }) || null;
+      });
+      assert.ok(point, 'No outside-toolbar wheel target exists');
+      await guest.mouse.move(point.x, point.y);
+      assert.equal(await guest.evaluate(({ x, y }) => {
+        const target = document.elementFromPoint(x, y);
+        return !!target && !target.closest('[data-toolbar-region], input, textarea, select, [contenteditable], [role="dialog"]');
+      }, point), true, 'Scroll recovery must start outside the toolbar');
+    };
+    await settleGuestLayout();
     assert.equal(await guest.getByText(/Guest credits are temporarily unavailable|couldn't check for a saved session/i).count(), 0,
       'The signed-out guest must not show either startup banner');
     const controls = toolbar.locator('[data-toolbar-dropdown-trigger]');
     assert.ok(await controls.count() > 0, 'The guest toolbar must contain controls');
-    // A real downward wheel gesture collapses the toolbar; Home must recover it.
+    // Blur startup autofocus so page navigation reaches the scroll handlers.
+    await guest.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
     await guest.keyboard.press('Home');
     await guest.waitForFunction(() => window.scrollY <= 8);
-    await guest.mouse.move(width / 2, 830);
-    assert.equal(await guest.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('[data-toolbar-region]'),
-      { x: width / 2, y: 830 }), false, 'Scroll recovery must start outside the toolbar');
-    await guest.mouse.wheel(0, 300);
-    await guest.waitForFunction(() => !!document.querySelector('[data-toolbar-dropdown-trigger]')?.closest('[inert]'));
+    await settleGuestLayout();
+    await guest.waitForFunction(() => {
+      const controls = [...document.querySelectorAll('[data-toolbar-dropdown-trigger]')];
+      return controls.length > 0 && controls.every(control => !control.closest('[inert]'));
+    });
+    await moveOutsideToolbar();
+    await guest.mouse.wheel(0, 650);
+    await guest.waitForFunction(() => {
+      const controls = [...document.querySelectorAll('[data-toolbar-dropdown-trigger]')];
+      return controls.length > 0 && controls.every(control => control.closest('[inert]'));
+    }, undefined, { timeout: 10000 });
+    await settleGuestLayout();
+    await moveOutsideToolbar();
+    await guest.mouse.wheel(0, -1400);
     await guest.keyboard.press('Home');
     await guest.waitForFunction(() => window.scrollY <= 8);
+    // Home first reaches physical zero; another Home can then request expansion.
     await guest.keyboard.press('Home');
     await guest.waitForFunction(() => {
-      const control = document.querySelector('[data-toolbar-dropdown-trigger]');
-      return control && !control.closest('[inert]');
-    });
+      const controls = [...document.querySelectorAll('[data-toolbar-dropdown-trigger]')];
+      return controls.length > 0 && controls.every(control => !control.closest('[inert]'));
+    }, undefined, { timeout: 10000 });
+    await settleGuestLayout();
 
     const overflow = await toolbar.evaluate(region => {
       const scrollers = [...region.querySelectorAll('*'), region].filter(element =>
@@ -205,7 +274,7 @@ try {
     }
     assert.equal(await guest.getByText(/Guest credits are temporarily unavailable|couldn't check for a saved session/i).count(), 0,
       'Neither startup banner may appear after toolbar recovery');
-    await guest.screenshot({ path: `verify/run4/guest-toolbar-${width}.png`, fullPage: true });
+    await guest.screenshot({ path: fileURLToPath(new URL(`../verify/run4/guest-toolbar-${width}.png`, import.meta.url)), fullPage: true });
     assert.deepEqual(guestErrors, [], 'The guest studio must not raise page errors');
     console.log(`PASS: guest toolbar wheel/Home recovery, ${overflow.length ? 'horizontal scrolling' : 'controls fit'}, reachability and both startup banners absent at ${width}px`);
     await guest.close();

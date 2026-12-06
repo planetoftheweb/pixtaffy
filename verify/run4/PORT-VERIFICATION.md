@@ -1,8 +1,8 @@
 # Run 4 port decision and verification
 
 Base and origin/main: 51f8d03. Branch: fix/pt-key-stage2-run4.
-This second scoped correction started at harness commit 71230d5. The builder
-made no commits. Only the browser test and this note changed.
+This final scoped correction changes only the guest section of the browser test
+and this note. The builder made no commits. The passing refine block is unchanged.
 Captured patch SHA-256 prefix e484629fa335d0d1 matches the run prompt.
 
 Ported the reviewed fixed-message OpenAI mapper verbatim, localized refine guidance,
@@ -48,7 +48,7 @@ Commands and results:
 - node --check e2e/refine-preservation.mjs: PASS.
 - git diff --check: PASS.
 - The earlier run recorded HTTP 200 with the exact expected live app title.
-  This second scoped correction did not repeat the public-site probe.
+  This final scoped correction did not repeat the public-site probe.
 
 Second scoped browser correction: preserved the viewport meta tag, sized flex
 parent and coarse-touch 390x844 context. The panel toggle now receives focus and
@@ -76,15 +76,32 @@ is valid. This removes the invented requirement that 390px must overflow.
 It writes the two refine screenshots and guest-toolbar-390.png and
 guest-toolbar-1280.png under verify/run4 only after reaching their checks.
 
-Final browser evidence in this builder sandbox: the actual committed script
-was attempted once with system Chrome. Chrome exited with SIGABRT before any
-page opened. No diagnostic variant or repeat browser launch was attempted.
-No screenshots exist in verify/run4. The refine flow, rendered font sizes,
-conditional horizontal scrolling, wheel/Home recovery, control reachability
-and banner checks remain UNVERIFIED here. Sonnet must execute the actual
-committed script in a browser-capable environment:
-node e2e/refine-preservation.mjs and inspect all four screenshots. No visual
-PASS or deterministic browser success is claimed by this note.
+Final guest-scroll correction: the supplied checker evidence confirms the refine
+block passes, including its preserved assertions, 390px screenshots and 12px
+check. Its source is unchanged. Guest startup now waits for the real signed-out
+studio heading, which renders only after auth resolution, then fonts and stable
+toolbar/page geometry. Bounded readiness/layout failures use fixed diagnostics.
+The fixture blurs startup focus, presses Home and waits for the top and stable
+layout before scrolling. A geometry-based point prefers the header above the
+toolbar and falls back to other outside bands. elementFromPoint must verify an
+outside target immediately before each wheel gesture, or the test fails.
+Normal 650-down and 1400-up wheel gestures exercise the existing handlers.
+Collapse and recovery require every toolbar control to enter and leave inert,
+respectively. Home reaches physical scroll zero; a second Home requests recovery
+if the first was consumed by scrolling. Geometry must settle again before the
+existing fit, clipping, trial-click and focus assertions. Both forbidden-banner
+checks, conditional horizontal-scroll checks and zero-page-error assertion remain.
+Guest screenshot paths resolve relative to this script, so invocation from an
+outside cwd still writes guest-toolbar-390.png and guest-toolbar-1280.png into
+this worktree's verify/run4 directory. No product handlers or state are bypassed.
+
+Browser evidence for this final correction in the builder sandbox: the actual
+script was attempted once with system Chrome. Chrome exited with SIGABRT before
+any page opened. No diagnostic variant or repeat launch was attempted. No new
+screenshots were produced. Guest E15 and full-script E13/E14 success still need
+the browser-capable Sonnet checker. Run the actual script from outside this repo
+with PIXTAFFY_TEST_ROOT pointing here, using system Chrome and 390x844, then inspect
+all four screenshots. No new visual PASS or browser success is claimed here.
 
 FOLLOWUPS: ActionButton is declared inside ImageDisplay and remounts on render.
 The reported lost pointer activation belongs to a separate product followup.
@@ -110,14 +127,13 @@ checker. No review is yet claimed and no review was launched by the builder.
 This future review is not a checker prerequisite. Shipping still requires its
 later PASS and the supervisor's verification of that review artifact.
 
-The local commands listed above were rerun for this second correction and passed, including
+The local commands listed above were rerun for this final correction and passed, including
 427 root tests, 226 Functions tests, typecheck, build, Functions build and lint,
 the native-select check, script syntax check and diff whitespace check.
-Logs were redacted before writing to /private/tmp/pt-run4-correction2-tests.log,
-/private/tmp/pt-run4-correction2-types.log, /private/tmp/pt-run4-correction2-build.log,
-/private/tmp/pt-run4-correction2-functions-build.log,
-/private/tmp/pt-run4-correction2-functions-lint.log and
-/private/tmp/pt-run4-correction2-browser.log. The browser command exited 1 at
+Logs were redacted before writing to /private/tmp/pt-run4-guest-tests.log,
+/private/tmp/pt-run4-guest-types.log, /private/tmp/pt-run4-guest-build.log,
+/private/tmp/pt-run4-guest-functions.log and /private/tmp/pt-run4-guest-browser.log.
+The browser command exited 1 at
 launch. The other listed gates exited 0. Root has no lint script.
 Only e2e/refine-preservation.mjs and this tracked verification note changed in
 this correction. No configuration, dependency or application files changed.
