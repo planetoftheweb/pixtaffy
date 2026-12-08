@@ -1222,7 +1222,11 @@ const App: React.FC = () => {
     : guestSelectedModel;
   const geminiImageSize = normalizeGeminiImageSize(user ? user.preferences.settings?.geminiImageSize : guestImageSize);
   const imageBackground = normalizeOpenAIImageBackground(user ? user.preferences.settings?.openaiImageBackground : guestBackground);
-  const geminiImageOptions = { imageSize: geminiImageSize, background: imageBackground };
+  const getGeminiImageOptions = (modelId: string) => ({
+    ...(supportsGeminiTransparentBackground(modelId) ? { imageSize: geminiImageSize } : {}),
+    background: imageBackground,
+  });
+  const geminiImageOptions = getGeminiImageOptions(selectedModel);
 
   // Newest generation whose settings match the preset's PINNED fields -
   // shown as a sample thumbnail in the hover preview so the user can see
@@ -2066,7 +2070,7 @@ const App: React.FC = () => {
           modelId: selectedModel,
           prompt: buildStructuredPrompt(guestConfig),
           aspectRatio: guestAspectRatio,
-          ...geminiImageOptions,
+          ...(supportsGeminiTransparentBackground(selectedModel) ? geminiImageOptions : {}),
         });
         const generation = await createGeneration(
           result,
@@ -2305,6 +2309,7 @@ const App: React.FC = () => {
           const structuredPrompt = buildStructuredPrompt(requestConfig);
 
           const jobStart = performance.now();
+          const geminiImageOptions = getGeminiImageOptions(modelId);
           let result;
           if (usePixTaffyCredits) {
             result = await billingService.generateWithCredits({
@@ -3031,6 +3036,7 @@ const App: React.FC = () => {
         selectedModel === 'gemini' || selectedModel === 'gemini-nano-banana-3' || selectedModel === 'gemini-nano-banana-2.1' || selectedModel === 'gemini-3.1-flash-image-preview'
           ? selectedModel
           : 'gemini';
+      const geminiImageOptions = getGeminiImageOptions(targetModel);
       const customKey = getApiKeyForModel(targetModel);
       if (!customKey) {
         setSettingsMode(true);

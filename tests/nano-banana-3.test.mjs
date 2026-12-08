@@ -52,6 +52,45 @@ test('size validation is strict and transparency is NB3 only', () => {
   assert.equal(capabilities.supportsGeminiTransparentBackground('gemini'), false);
 });
 
+test('guest NB3 transparent selection never adds background or size to a later OpenAI request', async () => {
+  const source = read('App.tsx');
+  const request = source.match(/await billingService\.generateGuestImage\((\{[\s\S]*?\n        \})\);/);
+  assert.ok(request, 'exercise the actual guest request payload');
+  const geminiImageOptions = { imageSize: '4K', background: 'transparent' };
+  const payloads = [];
+  for (const selectedModel of [NB3, 'openai-2.5', 'openai-2.6', 'gemini']) {
+    await vm.runInNewContext(`billingService.generateGuestImage(${request[1]})`, {
+      selectedModel, geminiImageOptions,
+      supportsGeminiTransparentBackground: capabilities.supportsGeminiTransparentBackground,
+      guestConfig: { prompt: 'Synthetic banana' }, guestAspectRatio: '1:1',
+      buildStructuredPrompt: config => config.prompt,
+      billingService: { generateGuestImage: async payload => payloads.push(plain(payload)) },
+    });
+  }
+  assert.deepEqual(payloads[0], { modelId: NB3, prompt: 'Synthetic banana', aspectRatio: '1:1', ...geminiImageOptions });
+  for (const payload of payloads.slice(1)) {
+    assert.equal(Object.hasOwn(payload, 'background'), false);
+    assert.equal(Object.hasOwn(payload, 'imageSize'), false);
+  }
+});
+
+test('hidden NB3 size is omitted for older requested Gemini models, including batch and resize targets', () => {
+  const source = read('App.tsx');
+  const helper = source.match(/const getGeminiImageOptions = \(modelId: string\) => \(\{[\s\S]*?\n  \}\);/);
+  assert.ok(helper);
+  const getOptions = vm.runInNewContext(ts.transpileModule(`${helper[0]}\ngetGeminiImageOptions;`, {}).outputText, {
+    geminiImageSize: '4K', imageBackground: 'auto',
+    supportsGeminiTransparentBackground: capabilities.supportsGeminiTransparentBackground,
+  });
+  assert.deepEqual(plain(getOptions(NB3)), { imageSize: '4K', background: 'auto' });
+  for (const model of ['gemini', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview']) {
+    assert.deepEqual(plain(getOptions(model)), { background: 'auto' });
+  }
+  for (const model of ['selectedModel', 'modelId', 'targetModel']) {
+    assert.ok(source.includes(`const geminiImageOptions = getGeminiImageOptions(${model});`));
+  }
+});
+
 function client(generateContent, create) {
   return load('services/geminiService.ts', {
     '@google/genai': { GoogleGenAI: class { constructor(options) { assert.equal(options.httpOptions.apiVersion, 'v1beta'); this.models = { generateContent }; this.interactions = { create }; } }, Type: {} },
