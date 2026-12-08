@@ -260,6 +260,7 @@ async function reserveGuestClaim(input: {
   modelId: string;
   milliCredits: number;
   imageSize: string;
+  background?: string;
 }): Promise<number> {
   const now = Date.now();
   const requestHash = createHash("sha256").update(input.idempotencyKey).digest("hex");
@@ -280,7 +281,7 @@ async function reserveGuestClaim(input: {
       guestSpentMilliCredits(deviceData, now),
     );
     if (existingRequest?.status === "reserved" || existingRequest?.status === "completed") {
-      if (normalizeGeminiImageSize(existingRequest.imageSize) !== input.imageSize || existingRequest.modelId !== input.modelId || Number(existingRequest.milliCredits) !== input.milliCredits) {
+      if (normalizeGeminiImageSize(existingRequest.imageSize) !== input.imageSize || (supportsGeminiTransparentBackground(input.modelId) && (existingRequest.background || "auto") !== (input.background || "auto")) || existingRequest.modelId !== input.modelId || Number(existingRequest.milliCredits) !== input.milliCredits) {
         throw new HttpsError("already-exists", "This guest request id belongs to a different image request.");
       }
       return Math.max(0, GUEST_GRANT_MILLICREDITS - spent);
@@ -298,6 +299,7 @@ async function reserveGuestClaim(input: {
     const requestRecord = {
       modelId: input.modelId,
       imageSize: input.imageSize,
+      background: input.background || "auto",
       milliCredits: input.milliCredits,
       reservedAt: now,
       status: "reserved",
@@ -475,6 +477,9 @@ export const generateGuestImage = onCall(
     );
     const modelId = normalizeLegacyModelId(String(request.data?.modelId ?? DEFAULT_GUEST_MODEL_ID));
     const imageSize = normalizeGeminiImageSize(request.data?.imageSize);
+    if (supportsGeminiTransparentBackground(modelId) && background !== "auto") {
+      throw new HttpsError("failed-precondition", "Explicit Nano Banana 3 backgrounds need your own Gemini key.");
+    }
     const cached = await readPaidDelivery(uid, idempotencyKey).catch((error) => {
       logger.error("Guest delivery lookup failed", { error });
       throw new HttpsError("unavailable", "PixTaffy could not safely check your guest image. Try again.");
@@ -489,7 +494,7 @@ export const generateGuestImage = onCall(
     const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) throw new HttpsError("failed-precondition", "This model is not available with guest credits.");
     const ip = guestRequestIp(request, uid);
-    const claimInput = { uid, installId, ip, idempotencyKey, modelId, imageSize, milliCredits: pricing.milliCredits };
+    const claimInput = { uid, installId, ip, idempotencyKey, modelId, imageSize, background, milliCredits: pricing.milliCredits };
     await Promise.all([enforceRateLimit(uid, "images", { perHour: 20, perDay: 100 }), assertModelEnabled(modelId)]);
     const balanceMilliCredits = await reserveGuestClaim(claimInput);
 
@@ -503,7 +508,7 @@ export const generateGuestImage = onCall(
         modelSlug: pricing.openRouterModelId,
         prompt,
         aspectRatio,
-        background: supportsOpenAIBackground(modelId) || supportsGeminiTransparentBackground(modelId) ? background : "auto",
+        background: supportsOpenAIBackground(modelId) ? background : "auto",
         imageSize,
         user: createHash("sha256").update(`pixtaffy-guest:${uid}`).digest("hex"),
         title: "PixTaffy Guest Image",
@@ -577,6 +582,12 @@ export const generateWithCredits = onCall(
     const { uid, isAdmin } = requireAuth(request);
     const modelId = normalizeLegacyModelId(String(request.data?.modelId ?? ""));
     const imageSize = normalizeGeminiImageSize(request.data?.imageSize);
+    const background = normalizeOpenAIImageBackground(
+      String(request.data?.background ?? "auto").toLowerCase(),
+    );
+    if (supportsGeminiTransparentBackground(modelId) && background !== "auto") {
+      throw new HttpsError("failed-precondition", "Explicit Nano Banana 3 backgrounds need your own Gemini key.");
+    }
     const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) {
       throw new HttpsError("failed-precondition", "This model is available with BYOK only.");
@@ -591,9 +602,6 @@ export const generateWithCredits = onCall(
       throw new HttpsError("invalid-argument", "Invalid batch reservation id.");
     }
     const aspectRatio = String(request.data?.aspectRatio ?? "1:1");
-    const background = normalizeOpenAIImageBackground(
-      String(request.data?.background ?? "auto").toLowerCase(),
-    );
     const cached = await readPaidDelivery(uid, idempotencyKey).catch((error) => {
       logger.error("Paid delivery lookup failed", { uidHash: createHash("sha256").update(uid).digest("hex").slice(0, 12), error });
       throw new HttpsError("unavailable", "PixTaffy could not safely check this request. Try again with the same request id.");
@@ -614,6 +622,7 @@ export const generateWithCredits = onCall(
           itemId: idempotencyKey,
           modelId,
           milliCredits: pricing.milliCredits,
+          imageSize,
         })
       : null;
     const reservation = batchItem
@@ -636,7 +645,7 @@ export const generateWithCredits = onCall(
         modelSlug: pricing.openRouterModelId,
         prompt,
         aspectRatio,
-        background: supportsOpenAIBackground(modelId) || supportsGeminiTransparentBackground(modelId) ? background : "auto",
+        background: supportsOpenAIBackground(modelId) ? background : "auto",
         imageSize,
         user: createHash("sha256").update(`pixtaffy:${uid}`).digest("hex"),
         title: "PixTaffy",

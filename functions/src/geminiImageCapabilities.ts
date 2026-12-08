@@ -10,9 +10,9 @@ export const supportsGeminiImageSize = (model: string): boolean =>
   [NANO_BANANA_3_MODEL, 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3.1-flash-image-preview', 'gemini-3-pro-image', 'gemini'].includes(nativeModel(model));
 export const supportsGeminiTransparentBackground = (model: string): boolean => nativeModel(model) === NANO_BANANA_3_MODEL;
 
-// Adapt Interactions images to the existing GenerateContent response parser.
+// Adapt explicit Interactions backgrounds to the existing GenerateContent response parser.
 export async function generateTransparentGeminiImage(ai: any, input: {
-  model: string; parts: any[]; aspectRatio: string; imageSize?: unknown; systemPrompt?: string;
+  model: string; parts: any[]; aspectRatio: string; imageSize?: unknown; background?: 'opaque' | 'transparent'; systemPrompt?: string;
 }): Promise<any> {
   if (!supportsGeminiTransparentBackground(input.model)) throw new Error('This model does not support transparent output.');
   if (input.parts.filter(part => part.inlineData).length > NB3_MAX_REFERENCE_IMAGES) throw new Error('At most 14 reference images are supported.');
@@ -22,11 +22,11 @@ export async function generateTransparentGeminiImage(ai: any, input: {
       ? { type: 'image', data: part.inlineData.data, mime_type: part.inlineData.mimeType }
       : { type: 'text', text: part.text }),
     ...(input.systemPrompt?.trim() ? { system_instruction: input.systemPrompt.trim() } : {}),
-    response_format: { type: 'image', background: 'transparent', aspect_ratio: input.aspectRatio, image_size: normalizeGeminiImageSize(input.imageSize) },
+    response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: input.aspectRatio, image_size: normalizeGeminiImageSize(input.imageSize) },
   });
   const outputs = response.outputs || response.steps?.flatMap((step: any) => step.content || []) || [];
   const image = response.output_image || outputs.find((output: any) => output.type === 'image');
-  if (!image?.data || (image.mime_type && image.mime_type !== 'image/png')) throw new Error('Missing transparent PNG image.');
+  if (!image?.data || (image.mime_type && image.mime_type !== 'image/png')) throw new Error('Missing PNG image.');
   return { candidates: [{ content: { parts: [{ inlineData: { data: image.data, mimeType: 'image/png' } }] } }] };
 }
 
@@ -34,8 +34,8 @@ export async function generateTransparentGeminiImage(ai: any, input: {
 export async function generateNanoBanana3Image(ai: any, input: {
   parts: any[]; aspectRatio: string; imageSize?: unknown; background?: string; systemPrompt?: string;
 }): Promise<{ response: any; modelId: string }> {
-  if (input.background === 'transparent') {
-    return { response: await generateTransparentGeminiImage(ai, { ...input, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
+  if (input.background === 'transparent' || input.background === 'opaque') {
+    return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
   }
   const candidates = [NANO_BANANA_3_MODEL, 'gemini-nano-banana-2.1', 'gemini-3-pro-image'];
   for (const [index, model] of candidates.entries()) {

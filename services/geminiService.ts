@@ -74,7 +74,7 @@ const withSystemInstruction = <T extends Record<string, any>>(
 };
 
 const getGeminiImageModelCandidates = (selectedModel?: string, background?: string): readonly string[] => {
-  if (selectedModel === NANO_BANANA_3_MODEL) return background === 'transparent' ? [NANO_BANANA_3_MODEL] : [NANO_BANANA_3_MODEL, NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
+  if (selectedModel === NANO_BANANA_3_MODEL) return (background === 'transparent' || background === 'opaque') ? [NANO_BANANA_3_MODEL] : [NANO_BANANA_3_MODEL, NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
   if (selectedModel === NANO_BANANA_2_LITE_MODEL)
     return [NANO_BANANA_2_LITE_MODEL, NANO_BANANA_PRO_MODEL];
   if (selectedModel === NANO_BANANA_2_1_MODEL) return [NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
@@ -97,9 +97,9 @@ const withActualGeminiModel = (image: GeneratedImage, generationModel: string): 
 });
 
 const generateImageContent = async (ai: any, options: RefineGraphicOptions | undefined, request: any) => {
-  if (request.model === NANO_BANANA_3_MODEL && options?.background === 'transparent') {
+  if (request.model === NANO_BANANA_3_MODEL && (options?.background === 'transparent' || options?.background === 'opaque')) {
     return generateTransparentGeminiImage(ai, { model: request.model, parts: request.contents.parts,
-      aspectRatio: request.config.imageConfig.aspectRatio, imageSize: options.imageSize,
+      aspectRatio: request.config.imageConfig.aspectRatio, imageSize: options.imageSize, background: options.background,
       systemPrompt: request.config.systemInstruction });
   }
   return ai.models.generateContent(request);

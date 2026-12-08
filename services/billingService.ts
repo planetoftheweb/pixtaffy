@@ -194,7 +194,7 @@ export const billingService = {
 
   reserveImageBatch: async (input: {
     imageSize?: '1K' | '2K' | '4K';
-    models: Array<{ modelId: string; count: number }>;
+    models: Array<{ modelId: string; count: number; imageSize?: '1K' | '2K' | '4K'; background?: 'auto' | 'opaque' | 'transparent' }>;
     idempotencyKey: string;
   }): Promise<{
     reservationId: string | null;

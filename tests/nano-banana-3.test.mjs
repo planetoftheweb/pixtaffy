@@ -73,10 +73,10 @@ for (const operation of ['generate', 'style', 'refine']) {
     if (operation === 'style') return api.generateGraphicWithStyleReference(image, 'Synthetic concept', config, context, 'mock-key', 'Synthetic guidance', NB3, options);
     return api.refineGraphic(image, 'Synthetic edit', config, context, 'mock-key', 'Synthetic guidance', NB3, '1:1', options);
   }
-  test(`${operation}: opaque fallback preserves size, safe ratios and actual model`, async () => {
+  test(`${operation}: auto fallback preserves size, safe ratios and actual model`, async () => {
     const calls = [];
     const api = client(async request => { calls.push(request); if (calls.length < 3) throw new Error('Model not found'); return result; }, () => { throw new Error('Unexpected Interactions'); });
-    const output = await run(api, { imageSize: '4K', background: 'opaque' });
+    const output = await run(api, { imageSize: '4K', background: 'auto' });
     assert.deepEqual(calls.map(call => call.model), [NB3, 'gemini-nano-banana-2.1', 'gemini-3-pro-image']);
     assert.equal(output.modelId, 'gemini');
     assert.equal(calls[0].config.imageConfig.aspectRatio, '1:8');
@@ -88,21 +88,21 @@ for (const operation of ['generate', 'style', 'refine']) {
       assert.equal(call.config.thinkingConfig, undefined);
     }
   });
-  test(`${operation}: transparent Interactions v1beta produces PNG and never falls back`, async () => {
+  for (const background of ['transparent', 'opaque']) test(`${operation}: ${background} Interactions v1beta produces PNG and never falls back`, async () => {
     let calls = 0;
     const api = client(() => { throw new Error('Unexpected GenerateContent'); }, async request => {
       calls++;
-      assert.deepEqual(plain(request.response_format), { type: 'image', background: 'transparent', aspect_ratio: '1:8', image_size: '2K' });
+      assert.deepEqual(plain(request.response_format), { type: 'image', background, mime_type: 'image/png', aspect_ratio: '1:8', image_size: '2K' });
       assert.equal(request.system_instruction, 'Synthetic guidance');
       assert.equal(request.input.filter(part => part.type === 'image').length, operation === 'generate' ? 0 : 1);
       return { output_image: { data: image.base64Data, mime_type: 'image/png' } };
     });
-    const output = await run(api, { imageSize: '2K', background: 'transparent' });
+    const output = await run(api, { imageSize: '2K', background });
     assert.equal(output.modelId, NB3);
     assert.equal(output.mimeType, 'image/png');
     assert.equal(calls, 1);
     const failing = client(() => { throw new Error('Unexpected GenerateContent'); }, async () => { throw new Error('Model not found'); });
-    await assert.rejects(run(failing, { background: 'transparent' }), /Model not found/);
+    await assert.rejects(run(failing, { background }), /Model not found/);
   });
 }
 
@@ -137,10 +137,12 @@ test('OpenRouter sends exact requested size once and never downgrades on 400', a
     './geminiImageCapabilities': capabilities, './legacyModelNormalizer': normalizer,
     './openaiImageBackground': { supportsOpenAIBackgroundOpenRouterSlug: () => false, normalizeOpenAIImageBackground: value => value || 'auto' },
   }, { fetch: async (url, request) => { calls.push(JSON.parse(request.body)); return { ok: false, status: 400, json: async () => ({ error: { message: 'Unsupported size' } }) }; } });
-  await assert.rejects(provider.generateOpenRouterImageCore({ apiKey: 'mock-key', modelSlug: `google/${NB3}`, prompt: 'Synthetic', aspectRatio: '8:1', imageSize: '4K', background: 'transparent' }), /Unsupported size/);
+  await assert.rejects(provider.generateOpenRouterImageCore({ apiKey: 'mock-key', modelSlug: `google/${NB3}`, prompt: 'Synthetic', aspectRatio: '8:1', imageSize: '4K', background: 'auto' }), /Unsupported size/);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].image_size, '4K');
-  assert.equal(calls[0].background, 'transparent');
+  assert.equal(calls[0].resolution, '4K');
+  assert.equal(calls[0].image_size, undefined);
+  assert.equal(calls[0].output_format, undefined);
+  assert.equal(calls[0].background, undefined);
   assert.equal(calls[0].aspect_ratio, '8:1');
   assert.equal(calls[0].size, undefined);
 });
@@ -150,7 +152,6 @@ test('server pricing and replay checks include normalized size', () => {
   assert.match(paid, /normalizeGeminiImageSize\(existingRequest.imageSize\) !== input.imageSize/);
   assert.match(paid, /normalizeGeminiImageSize\(cached.payload.imageSize\)/);
   assert.match(paid, /getPaidModelPrice\(modelId, \{ imageSize \}\)/);
-  assert.match(read('functions/src/billing.ts'), /getPaidModelPrice\(item.modelId, \{ imageSize: request.data\?\.imageSize \}\)/);
   assert.match(read('services/userApiKeyService.ts'), /imageSize: options\?\.imageSize/);
 });
 
@@ -167,7 +168,7 @@ test('server-side user-key helper uses safe size-aware fallbacks and actual mode
   const ai = { models: { generateContent: async request => {
     requests.push(request); if (requests.length < 3) throw new Error('Model not found'); return result;
   } } };
-  const output = await capabilities.generateNanoBanana3Image(ai, { parts: [{ text: 'Synthetic' }], aspectRatio: '8:1', imageSize: '4K', background: 'opaque' });
+  const output = await capabilities.generateNanoBanana3Image(ai, { parts: [{ text: 'Synthetic' }], aspectRatio: '8:1', imageSize: '4K', background: 'auto' });
   assert.equal(output.modelId, 'gemini');
   assert.deepEqual(requests.map(request => request.model), [NB3, 'gemini-nano-banana-2.1', 'gemini-3-pro-image']);
   assert.notEqual(requests[2].config.imageConfig.aspectRatio, '8:1');
@@ -205,16 +206,21 @@ test('guest claim replay rejects changing 1K to 2K even though the prices match'
   const exports = {};
   class HttpsError extends Error { constructor(code, message) { super(message); this.code = code; } }
   vm.runInNewContext(ts.transpileModule(`export ${source}`, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
-    exports, HttpsError, normalizeGeminiImageSize: capabilities.normalizeGeminiImageSize,
+    exports, HttpsError, supportsGeminiTransparentBackground: capabilities.supportsGeminiTransparentBackground, normalizeGeminiImageSize: capabilities.normalizeGeminiImageSize,
     createHash: () => ({ update: () => ({ digest: () => 'synthetic-request-hash' }) }),
     guestClaimRefs: () => ({ claim: {}, device: {}, ip: {} }),
     db: () => ({ runTransaction: fn => fn({ get: async () => ({ data: () => ({}) }) }) }),
-    guestRequests: () => ({ 'synthetic-request-hash': { status: 'completed', modelId: NB3, imageSize: '1K', milliCredits: 2000 } }),
+    guestRequests: () => ({ 'synthetic-request-hash': record }),
     guestSpentMilliCredits: () => 0, GUEST_GRANT_MILLICREDITS: 3000,
   });
+  const record = { status: 'completed', modelId: NB3, imageSize: '1K', milliCredits: 2000 };
   const input = { uid: 'synthetic-guest', installId: 'synthetic-device', ip: 'synthetic-ip', idempotencyKey: 'synthetic-id', modelId: NB3, milliCredits: 2000 };
   assert.equal(await exports.reserveGuestClaim({ ...input, imageSize: '1K' }), 3000);
   await assert.rejects(exports.reserveGuestClaim({ ...input, imageSize: '2K' }), { code: 'already-exists' });
+  await assert.rejects(exports.reserveGuestClaim({ ...input, imageSize: '1K', background: 'opaque' }), { code: 'already-exists' });
+  record.modelId = 'openai-2.5';
+  delete record.imageSize;
+  assert.equal(await exports.reserveGuestClaim({ ...input, modelId: record.modelId, imageSize: '1K' }), 3000);
 });
 
 test('NB3 estimates scale from 15 seconds at 1K to 1.5x at 2K and 3x at 4K', () => {
@@ -222,4 +228,158 @@ test('NB3 estimates scale from 15 seconds at 1K to 1.5x at 2K and 3x at 4K', () 
   assert.equal(timing.getModelSecondsPerGen(NB3, '1K'), 15);
   assert.equal(timing.getModelSecondsPerGen(NB3, '2K'), 22.5);
   assert.equal(timing.getModelSecondsPerGen(NB3, '4K'), 45);
+});
+
+class MockHttpsError extends Error {
+  constructor(code, message) { super(message); this.code = code; }
+}
+function evaluate(source, globals) {
+  const exports = {};
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, ...globals });
+  return exports;
+}
+
+test('paid guest and credit callables refuse explicit NB3 backgrounds before any pricing, claim or provider access', async () => {
+  const source = read('functions/src/paidAi.ts');
+  for (const name of ['generateGuestImage', 'generateWithCredits']) {
+    const section = source.slice(source.indexOf(`export const ${name} =`)).split(/\nexport /)[0];
+    let effects = 0;
+    const forbidden = () => { effects++; throw new Error('Unexpected charge or provider access'); };
+    const api = evaluate(section, {
+      onCall: (_options, handler) => handler, baseOptions: {}, OPENROUTER_API_KEY: {},
+      requireAuth: () => ({ uid: 'synthetic', isAdmin: false }), requireAnonymousAuth: () => 'synthetic',
+      normalizeLegacyModelId: normalizer.normalizeLegacyModelId,
+      normalizeGeminiImageSize: capabilities.normalizeGeminiImageSize,
+      supportsGeminiTransparentBackground: capabilities.supportsGeminiTransparentBackground,
+      normalizeOpenAIImageBackground: value => value,
+      validateIdempotencyKey: value => value, HttpsError: MockHttpsError,
+      getPaidModelPrice: forbidden, reserveGuestClaim: forbidden, reserveCredits: forbidden,
+      claimBatchReservationItem: forbidden, generateOpenRouterImageCore: forbidden, readPaidDelivery: forbidden,
+    });
+    for (const modelId of [NB3, `openrouter:google/${NB3}`]) {
+      for (const background of ['transparent', 'opaque']) {
+        await assert.rejects(api[name]({ data: { modelId, background, prompt: 'Synthetic', guestInstallId: 'synthetic-install-0001', idempotencyKey: 'synthetic-id' } }), error => error.code === 'failed-precondition' && /own Gemini key/.test(error.message));
+      }
+    }
+    assert.equal(effects, 0);
+  }
+});
+
+test('BYOK OpenRouter refuses explicit NB3 backgrounds without fetch and sends documented resolution for Auto', async () => {
+  const calls = [];
+  const api = load('services/openRouterService.ts', {
+    '../utils/geminiImageCapabilities': capabilities, '../utils/legacyModelNormalizer': normalizer,
+    '../constants': constants,
+  }, { fetch: async (_url, request) => { calls.push(JSON.parse(request.body)); return { ok: false, status: 400, json: async () => ({ error: 'Synthetic rejection' }) }; } });
+  for (const background of ['transparent', 'opaque']) {
+    await assert.rejects(api.generateOpenRouterImage('Synthetic', config, 'synthetic-key', { modelSlug: `google/${NB3}`, background }), /own Gemini key/);
+  }
+  assert.equal(calls.length, 0);
+  await assert.rejects(api.generateOpenRouterImage('Synthetic', config, 'synthetic-key', { modelSlug: `google/${NB3}`, imageSize: '4K' }), /Synthetic rejection/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].resolution, '4K');
+  for (const field of ['image_size', 'background', 'output_format', 'size']) assert.equal(calls[0][field], undefined);
+});
+
+function batchHarness() {
+  const source = read('functions/src/billing.ts');
+  const section = source.slice(source.indexOf('export const reserveImageBatch ='), source.indexOf('export async function commitBatchReservationItem'));
+  const allocations = source.slice(source.indexOf('const takeAllocations ='), source.indexOf('export async function reserveCredits'));
+  let parent;
+  const items = new Map();
+  const reserved = [];
+  const parentRef = { id: 'synthetic-batch', get: async () => ({ data: () => parent }), set: async data => { parent = { ...parent, ...plain(data) }; } };
+  const api = evaluate(allocations + section, {
+    HttpsError: MockHttpsError, callableOptions: {}, onCall: (_options, fn) => fn,
+    normalizeLegacyModelId: normalizer.normalizeLegacyModelId, ...capabilities,
+    getPaidModelPrice: prices.getPaidModelPrice, validRequestKey: value => value,
+    ensureStarterGrant: async () => {}, isVerified: () => true,
+    reserveCredits: async input => {
+      reserved.push(plain(input));
+      parent = { uid: input.uid, action: input.action, state: 'reserved', allocations: [{ bucketId: 'synthetic', milliCredits: input.milliCredits }] };
+      return { reservationId: 'synthetic-batch', balanceMilliCredits: 1000, adminBypass: false };
+    },
+    reservationRef: () => parentRef, batchItemRef: (_id, itemId) => ({ id: itemId }),
+    db: () => ({ runTransaction: fn => fn({
+      get: async ref => ({ exists: ref === parentRef || items.has(ref.id), data: () => ref === parentRef ? parent : items.get(ref.id) }),
+      update: (ref, data) => { assert.equal(ref, parentRef); parent = { ...parent, ...plain(data) }; },
+      set: (ref, data) => items.set(ref.id, plain(data)),
+    }) }),
+  });
+  return { api, reserved, items, parent: () => parent };
+}
+
+test('batch reserves and claims three NB3 4K items at 3000 each, binding size and totals', async () => {
+  const harness = batchHarness();
+  const result = await harness.api.reserveImageBatch({ auth: { uid: 'synthetic' }, data: { models: [{ modelId: NB3, count: 3, imageSize: '4K' }], idempotencyKey: 'synthetic-batch' } });
+  assert.equal(result.totalMilliCredits, 9000);
+  assert.equal(harness.reserved[0].milliCredits, 9000);
+  const input = { uid: 'synthetic', reservationId: result.reservationId, modelId: NB3 };
+  await assert.rejects(harness.api.claimBatchReservationItem({ ...input, itemId: 'wrong-size', imageSize: '1K', milliCredits: 2000 }), { code: 'failed-precondition' });
+  for (let i = 0; i < 3; i++) await harness.api.claimBatchReservationItem({ ...input, itemId: `item-${i}`, imageSize: '4K', milliCredits: 3000 });
+  assert.equal(harness.items.size, 3);
+  assert.equal([...harness.items.values()].reduce((sum, item) => sum + item.milliCredits, 0), 9000);
+  assert.equal(harness.parent().unassignedAllocations.length, 0);
+  assert.equal(harness.parent().claimedSizeCounts[`${NB3}:4K`], 3);
+});
+
+test('batch without a size keeps default pricing and claims; explicit backgrounds reserve nothing', async () => {
+  const harness = batchHarness();
+  for (const background of ['transparent', 'opaque']) await assert.rejects(harness.api.reserveImageBatch({ auth: { uid: 'synthetic' }, data: { models: [{ modelId: NB3, count: 2, background }] } }), { code: 'failed-precondition' });
+  assert.equal(harness.reserved.length, 0);
+  const result = await harness.api.reserveImageBatch({ auth: { uid: 'synthetic' }, data: { models: [{ modelId: NB3, count: 2 }], idempotencyKey: 'synthetic-batch' } });
+  assert.equal(result.totalMilliCredits, 4000);
+  for (let i = 0; i < 2; i++) await harness.api.claimBatchReservationItem({ uid: 'synthetic', reservationId: result.reservationId, itemId: `default-${i}`, modelId: NB3, milliCredits: 2000 });
+  assert.equal(harness.parent().unassignedAllocations.length, 0);
+});
+
+test('cached paid deliveries bind NB3 size and background and old missing sizes replay as 1K', async () => {
+  const source = read('functions/src/paidAi.ts');
+  for (const name of ['generateGuestImage', 'generateWithCredits']) {
+    let cached = { modelId: NB3, payload: { imageSize: '1K', background: 'auto', synthetic: true } };
+    const api = evaluate(source.slice(source.indexOf(`export const ${name} =`)).split(/\nexport /)[0], {
+      onCall: (_options, handler) => handler, baseOptions: {}, OPENROUTER_API_KEY: {},
+      requireAuth: () => ({ uid: 'synthetic', isAdmin: false }), requireAnonymousAuth: () => 'synthetic',
+      normalizeLegacyModelId: normalizer.normalizeLegacyModelId,
+      normalizeGeminiImageSize: capabilities.normalizeGeminiImageSize,
+      supportsGeminiTransparentBackground: capabilities.supportsGeminiTransparentBackground,
+      normalizeOpenAIImageBackground: value => value,
+      validateIdempotencyKey: value => value, HttpsError: MockHttpsError,
+      getPaidModelPrice: prices.getPaidModelPrice, readPaidDelivery: async () => cached,
+      settleDeliveryWithRetry: async () => {},
+    });
+    const data = { modelId: NB3, prompt: 'Synthetic', guestInstallId: 'synthetic-install-0001', idempotencyKey: 'synthetic-id' };
+    assert.equal((await api[name]({ data })).synthetic, true);
+    await assert.rejects(api[name]({ data: { ...data, imageSize: '2K' } }), { code: 'already-exists' });
+    cached.payload.background = 'opaque';
+    await assert.rejects(api[name]({ data }), { code: 'already-exists' });
+    cached = { modelId: 'openai-2.5', payload: { synthetic: true } };
+    assert.equal((await api[name]({ data: { ...data, modelId: 'openai-2.5' } })).synthetic, true);
+  }
+});
+
+test('mixed size batch binds same-price 1K and 2K separately and preserves 4K totals', async () => {
+  const harness = batchHarness();
+  const models = ['1K', '2K', '4K'].map(imageSize => ({ modelId: NB3, count: 1, imageSize }));
+  await harness.api.reserveImageBatch({ auth: { uid: 'synthetic' }, data: { models, idempotencyKey: 'synthetic-batch' } });
+  assert.equal(harness.reserved[0].milliCredits, 7000);
+  const input = { uid: 'synthetic', reservationId: 'synthetic-batch', modelId: NB3 };
+  await harness.api.claimBatchReservationItem({ ...input, itemId: '1k', imageSize: '1K', milliCredits: 2000 });
+  await assert.rejects(harness.api.claimBatchReservationItem({ ...input, itemId: 'extra-1k', imageSize: '1K', milliCredits: 2000 }), { code: 'failed-precondition' });
+  await harness.api.claimBatchReservationItem({ ...input, itemId: '2k', imageSize: '2K', milliCredits: 2000 });
+  await harness.api.claimBatchReservationItem({ ...input, itemId: '4k', imageSize: '4K', milliCredits: 3000 });
+  assert.equal(harness.parent().unassignedAllocations.length, 0);
+});
+
+test('server Gemini helper enforces opaque via Interactions without a GenerateContent fallback', async () => {
+  let calls = 0;
+  const output = await capabilities.generateNanoBanana3Image({ interactions: { create: async request => {
+    calls++;
+    assert.equal(request.response_format.background, 'opaque');
+    assert.equal(request.response_format.mime_type, 'image/png');
+    assert.equal(request.response_format.image_size, '4K');
+    return { output_image: { data: image.base64Data, mime_type: 'image/png' } };
+  } } }, { parts: [{ text: 'Synthetic alpha input edit' }], aspectRatio: '1:8', imageSize: '4K', background: 'opaque' });
+  assert.equal(output.modelId, NB3);
+  assert.equal(calls, 1);
 });

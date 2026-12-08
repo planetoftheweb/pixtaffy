@@ -47,6 +47,8 @@ export async function generateOpenRouterImageCore(input: {
   let prompt = input.prompt;
   const background = normalizeOpenAIImageBackground(input.background);
   input = { ...input, modelSlug: normalizeLegacyOpenRouterSlug(input.modelSlug) };
+  const isNB3 = input.modelSlug === 'google/gemini-nano-banana-3';
+  if (isNB3 && background !== 'auto') throw new Error('Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   const supportsTransparency = supportsOpenAIBackgroundOpenRouterSlug(input.modelSlug);
   if (supportsTransparency && background === "transparent") {
     prompt = `${TRANSPARENCY_PROMPT_HINT}\n\n${prompt}`;
@@ -54,7 +56,7 @@ export async function generateOpenRouterImageCore(input: {
   const baseBody: Record<string, unknown> = {
     model: input.modelSlug.replace(/^(google\/gemini-[a-z0-9.-]*-image)-preview$/i, '$1'),
     prompt,
-    output_format: "png",
+    ...(isNB3 ? { response_format: 'b64_json' } : { output_format: "png" }),
     ...(input.user ? { user: input.user } : {}),
   };
   if (supportsTransparency && background !== "auto") {
@@ -62,7 +64,7 @@ export async function generateOpenRouterImageCore(input: {
   }
   const sizes = SIZES_BY_ASPECT[aspect];
   const attempts: Array<Record<string, unknown>> = input.modelSlug === 'google/gemini-nano-banana-3'
-    ? [{ ...baseBody, image_size: normalizeGeminiImageSize(input.imageSize), aspect_ratio: aspect || '1:1', background }]
+    ? [{ ...baseBody, resolution: normalizeGeminiImageSize(input.imageSize), aspect_ratio: aspect || '1:1' }]
     : sizes
     ? [{ ...baseBody, size: sizes[0] }, { ...baseBody, size: sizes[1] }, { ...baseBody, aspect_ratio: aspect }]
     : [aspect ? { ...baseBody, aspect_ratio: aspect } : baseBody];

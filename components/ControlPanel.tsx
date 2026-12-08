@@ -2595,8 +2595,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                   <ToolbarPanel name={activeDropdown} width={224} className="mobile-dropdown-panel bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] rounded-2xl shadow-xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col">
                     {([
                       { id: 'auto' as const, label: 'Auto', desc: 'Model picks the best' },
-                      { id: 'opaque' as const, label: 'Opaque', desc: 'Solid filled background' },
-                      { id: 'transparent' as const, label: 'Transparent', desc: 'Alpha PNG / WebP' }
+                      { id: 'opaque' as const, label: 'Opaque', desc: supportsGeminiTransparentBackground(selectedModel) ? 'Requires your own Gemini key' : 'Solid filled background' },
+                      { id: 'transparent' as const, label: 'Transparent', desc: supportsGeminiTransparentBackground(selectedModel) ? 'Requires your own Gemini key' : 'Alpha PNG / WebP' }
                     ]).map((b) => {
                       const isSel = openaiBackground === b.id;
                       return (

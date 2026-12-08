@@ -2195,7 +2195,7 @@ const App: React.FC = () => {
       jobId = `run-${startedAt.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const siteFundedModels = modelIdsToRun
         .filter((modelId) => !apiKeysByModel[modelId])
-        .map((modelId) => ({ modelId, count: perModelRuns }));
+        .map((modelId) => ({ modelId, count: perModelRuns, imageSize: geminiImageSize, background: runOpenAIBackground }));
       if (siteFundedModels.length > 0) {
         const reserved = await billingService.reserveImageBatch({
           models: siteFundedModels,
