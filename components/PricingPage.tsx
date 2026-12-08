@@ -21,6 +21,7 @@ import { authService } from '../services/authService';
 import {
   billingService,
   SITE_FUNDED_MODEL_MILLICREDITS,
+  getSiteFundedMillicredits,
   type BillingState,
   type CreditActivityEntry,
 } from '../services/billingService';
@@ -39,7 +40,7 @@ const formatCredits = (milliCredits: number): string => {
 };
 
 const [standardCreditCost, proCreditCost, premiumCreditCost] = [
-  ...new Set(Object.values(SITE_FUNDED_MODEL_MILLICREDITS).map((milliCredits) => milliCredits / 1_000)),
+  ...new Set(Object.keys(SITE_FUNDED_MODEL_MILLICREDITS).flatMap(model => (['1K', '2K', '4K'] as const).map(size => (getSiteFundedMillicredits(model, size) ?? 0) / 1_000))),
 ].sort((a, b) => a - b);
 
 const estimateImages = (credits: number) => ({
@@ -363,7 +364,7 @@ export const PricingPage: React.FC<PricingPageProps> = ({ user, onBack, onLogin,
               <div className="flex items-start justify-between gap-5 rounded-xl bg-slate-50 p-4 dark:bg-white/5"><div><p className="font-semibold">Pro image</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">FLUX.2 Pro, GPT Image 2.6, GPT Image 2.5, and PixTaffy Gemini models</p></div><span className="shrink-0 rounded-full bg-purple-100 px-3 py-1 text-xs font-black text-brand-purple dark:bg-brand-purple/15 dark:text-purple-200">2 credits</span></div>
               <div className="flex items-start justify-between gap-5 rounded-xl bg-slate-50 p-4 dark:bg-white/5"><div><p className="font-semibold">Premium image</p><p className="mt-1 text-xs text-slate-500 dark:text-slate-400">Recraft V4.1 Pro and models in the Premium band</p></div><span className="shrink-0 rounded-full bg-pink-100 px-3 py-1 text-xs font-black text-brand-pink dark:bg-brand-pink/15 dark:text-pink-200">3 credits</span></div>
             </div>
-            <p className="mt-4 flex gap-2 text-xs leading-5 text-slate-500 dark:text-slate-400"><Info size={15} className="mt-0.5 shrink-0" /> Estimates assume every credit is spent on images. Using AI helpers or mixing model bands changes the total. PixTaffy always shows the final cost before generation.</p>
+            <p className="mt-4 flex gap-2 text-xs leading-5 text-slate-500 dark:text-slate-400"><Info size={15} className="mt-0.5 shrink-0" /> Estimates assume every credit is spent on images. Using AI helpers or mixing model bands changes the total. Nano Banana 3 costs 2 credits at 1K or 2K, and 3 credits at 4K. PixTaffy always shows the final cost before generation.</p>
           </article>
 
           <article className="rounded-3xl border border-slate-200 bg-white p-6 dark:border-white/10 dark:bg-[#141a29] sm:p-8">

@@ -106,3 +106,7 @@ test('explicit empty keys disable file fallback during credential-free execution
   assert.equal(await run(['gemini', 'openai-2.6'], deps), 1);
   assert.deepEqual(logs.map(value => value.reason), ['GEMINI_API_KEY unavailable', 'OPENAI_API_KEY unavailable']);
 });
+
+test('Nano Banana 3 smoke alias resolves the GA id without a live call', () => {
+  assert.equal(resolveModel('gemini-nano-banana-3'), 'gemini-nano-banana-3');
+});

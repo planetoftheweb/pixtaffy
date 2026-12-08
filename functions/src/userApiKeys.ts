@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiImageSize, generateNanoBanana3Image } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { enforceRateLimit } from './rateLimit';
 import { namedFlagEnabled, serverSideUserKeysEnabled, userKeysMode } from './featureFlags';
@@ -38,7 +39,7 @@ export function legacyKeys(data: Record<string, any>): Record<string, string> {
   return keys;
 }
 export function keyStatus(keys: Record<string, EncryptedKey>) {
-  const slots = ['gemini', 'openai', 'openrouter', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-3.1-flash-lite-image', 'gemini-svg', ...Object.keys(keys)];
+  const slots = ['gemini', 'openai', 'openrouter', 'gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-3.1-flash-lite-image', 'gemini-svg', ...Object.keys(keys)];
   return Object.fromEntries(slots.map(slot => [slot, { hasKey: !!keys[slot], last4: keys[slot]?.last4 || null }]));
 }
 export async function ensureUserApiKeysMigrated(uid: string): Promise<Record<string, EncryptedKey>> {
@@ -63,10 +64,10 @@ export async function resolveUserApiKey(uid: string, model: string): Promise<str
   model = normalizeLegacyModelId(model);
   const keys: Record<string, EncryptedKey> = (await getFirestore().doc(`userApiKeys/${uid}`).get()).data()?.keys || {};
   const provider = model.startsWith('openrouter') ? 'openrouter' : model.startsWith('openai') ? 'openai' : 'gemini';
-  const slot = [model, provider, ...(provider === 'gemini' ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-svg'] : [])].find(k => keys[k]);
+  const slot = [model, provider, ...(provider === 'gemini' ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-svg', 'gemini-nano-banana-3'] : [])].find(k => keys[k]);
   if (slot) return decryptKey(keys[slot], USER_API_KEYS_ENCRYPTION_KEY.value(), `${uid}:${slot}`);
   const legacy = legacyKeys((await getFirestore().doc(`users/${uid}`).get()).data() || {});
-  return [model, provider, ...(provider === 'gemini' ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-svg'] : [])].map(k => legacy[k]).find(Boolean);
+  return [model, provider, ...(provider === 'gemini' ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-svg', 'gemini-nano-banana-3'] : [])].map(k => legacy[k]).find(Boolean);
 }
 const options = { secrets: [USER_API_KEYS_ENCRYPTION_KEY], timeoutSeconds: 540, memory: '1GiB' as const };
 function authenticated(request: CallableRequest): string {
@@ -196,9 +197,10 @@ async function openAIProviderError(response: Response): Promise<UserKeyProviderE
 
 export const generateWithUserKey = onCall(options, async request => {
   const uid = await enabled(request, 'userkey-generate');
-  const { model: rawModel = 'gemini', action = 'generate', prompt = '', config = {}, context = {}, image, svg, systemPrompt = '', quality = 'auto', background = 'auto', complexity } = request.data || {};
+  const { model: rawModel = 'gemini', action = 'generate', prompt = '', config = {}, context = {}, image, svg, systemPrompt = '', quality = 'auto', imageSize: rawImageSize, background = 'auto', complexity } = request.data || {};
+  const imageSize = normalizeGeminiImageSize(rawImageSize);
   const model = typeof rawModel === 'string' ? normalizeLegacyModelId(rawModel) : rawModel;
-  if (typeof model !== 'string' || !(['gemini', 'gemini-svg', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-3.1-flash-lite-image', 'openai', 'openai-2.6', 'openai-2.6-flare', 'openai-2.5', 'openai-flare', 'openai-mini', 'openrouter'].includes(model) || /^openrouter:[a-z0-9._/-]+$/i.test(model))) {
+  if (typeof model !== 'string' || !(['gemini', 'gemini-svg', 'gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-3.1-flash-lite-image', 'openai', 'openai-2.6', 'openai-2.6-flare', 'openai-2.5', 'openai-flare', 'openai-mini', 'openrouter'].includes(model) || /^openrouter:[a-z0-9._/-]+$/i.test(model))) {
     throw new HttpsError('invalid-argument', 'Unsupported model.');
   }
   if (!['generate', 'refine', 'style', 'models'].includes(action)) throw new HttpsError('invalid-argument', 'Unsupported operation.');
@@ -221,6 +223,7 @@ export const generateWithUserKey = onCall(options, async request => {
       `User request: ${prompt.trim()}`,
     ].filter(Boolean).join('\n\n')
       : `\n${request.data?.options?.forceAspectOnlyEdit ? 'Change only the canvas aspect ratio. Preserve the illustration and recompose without padding.' : ''}\n${systemPrompt}\n${prompt || config.prompt || ''}\nDesign settings: ${JSON.stringify(config)}\nDesign context: ${JSON.stringify(context)}${action === 'style' ? '\nUse the attached image as a style reference for a new composition.' : ''}`;
+    let actualModelId = model;
     let base64Data: string | undefined, mimeType = 'image/png';
     if (model.startsWith('openrouter')) {
       if (action === 'models') {
@@ -229,7 +232,7 @@ export const generateWithUserKey = onCall(options, async request => {
         const body = await response.json() as any;
         return (body.data || []).map((m: any) => ({ slug: m.id, name: m.name }));
       }
-      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, aspectRatio: config.aspectRatio, title: 'PixTaffy' });
+      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, aspectRatio: config.aspectRatio, imageSize, background, title: 'PixTaffy' });
       base64Data = result.base64Data; mimeType = result.mimeType;
     } else if (model.startsWith('openai')) {
       const apiModel = ({ 'openai-2.6': 'gpt-image-2.6-sunburst', 'openai-2.6-flare': 'gpt-image-2.6-flare', 'openai-2.5': 'gpt-image-2.5-sunburst', 'openai-flare': 'gpt-image-2.5-flare', 'openai-mini': 'gpt-image-1-mini' } as Record<string, string>)[model] || 'gpt-image-1.5';
@@ -256,18 +259,23 @@ export const generateWithUserKey = onCall(options, async request => {
       const isSvg = model === 'gemini-svg';
       const parts: any[] = [{ text: isSvg ? `${fullPrompt}\n${svg || ''}\nReturn only a complete SVG document, without scripts or external resources.` : fullPrompt }];
       if (image?.base64Data) parts.push({ inlineData: { data: image.base64Data, mimeType: image.mimeType } });
-      const ai = new GoogleGenAI({ apiKey: key });
-      const response = await ai.models.generateContent({ model: isSvg ? 'gemini-flash-latest' : model === 'gemini' ? 'gemini-3-pro-image' : model === 'gemini-3.1-flash-image-preview' ? 'gemini-3.1-flash-image' : model, contents: [{ role: 'user', parts }], config: isSvg ? {} : { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: config.aspectRatio || '1:1' } } });
+      const ai = new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1beta' } });
+      const nb3Result = model === 'gemini-nano-banana-3'
+        ? await generateNanoBanana3Image(ai, { parts, aspectRatio: config.aspectRatio || '1:1', imageSize, background, systemPrompt }) : undefined;
+      if (nb3Result) actualModelId = nb3Result.modelId;
+      const response = nb3Result
+        ? nb3Result.response
+        : await ai.models.generateContent({ model: isSvg ? 'gemini-flash-latest' : model === 'gemini' ? 'gemini-3-pro-image' : model === 'gemini-3.1-flash-image-preview' ? 'gemini-3.1-flash-image' : model, contents: [{ role: 'user', parts }], config: isSvg ? {} : { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: config.aspectRatio || '1:1', ...(supportsGeminiImageSize(model) ? { imageSize } : {}) } } });
       if (isSvg) {
         const svgCode = response.text?.match(/<svg[\s\S]*<\/svg>/)?.[0];
         if (!svgCode) throw new Error('Missing SVG');
         return { svgCode, base64Data: Buffer.from(svgCode).toString('base64'), mimeType: 'image/svg+xml' };
       }
-      const result = response.candidates?.[0]?.content?.parts?.find(p => p.inlineData)?.inlineData;
+      const result = response.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData)?.inlineData;
       base64Data = result?.data; mimeType = result?.mimeType || mimeType;
     }
     if (!base64Data) throw new Error('Missing image');
-    return { base64Data, mimeType };
+    return { base64Data, mimeType, ...(model === 'gemini-nano-banana-3' ? { modelId: actualModelId } : {}) };
   } catch (error) {
     const safeError = error instanceof UserKeyProviderError ? error
       : new HttpsError('internal', 'PixTaffy could not complete this generation. Try again.');

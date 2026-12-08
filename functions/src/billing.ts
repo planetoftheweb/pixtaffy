@@ -505,7 +505,7 @@ export const reserveImageBatch = onCall(callableOptions, async (request) => {
   const modelCounts: Record<string, number> = {};
   let totalMilliCredits = 0;
   for (const item of models) {
-    const pricing = getPaidModelPrice(item.modelId);
+    const pricing = getPaidModelPrice(item.modelId, { imageSize: request.data?.imageSize });
     if (!pricing) throw new HttpsError("failed-precondition", `${item.modelId} is BYOK-only.`);
     modelCounts[item.modelId] = (modelCounts[item.modelId] ?? 0) + item.count;
     totalMilliCredits += pricing.milliCredits * item.count;

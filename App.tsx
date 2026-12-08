@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './utils/geminiImageCapabilities';
 import { normalizeLegacyModelId, normalizeLegacyOpenRouterModels } from './utils/legacyModelNormalizer';
 import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate, shouldShowGuestCreditsIssue } from './utils/startupGate';
 import { FOCUS_RING } from './utils/focusRing';
@@ -37,6 +38,7 @@ import {
 } from './services/userApiKeyService';
 import {
   supportsOpenAIBackground,
+  supportsBackgroundControl,
   normalizeOpenAIImageBackground,
   type OpenAIImageBackground,
   OPENAI_BACKGROUND_SET,
@@ -83,7 +85,7 @@ import { toMarkLabel } from './services/versionUtils';
 import { buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob } from './services/imageCache';
 import { fetchProfileThumbnailDataUrl } from './services/imageService';
 import { friendlyAiAssistError } from './services/aiAssistGuard';
-import { billingService, makeRequestId, SITE_FUNDED_MODEL_MILLICREDITS, type BillingState } from './services/billingService';
+import { billingService, makeRequestId, SITE_FUNDED_MODEL_MILLICREDITS, getSiteFundedMillicredits, type BillingState } from './services/billingService';
 import {
   analyzeBrandGuidelinesPaid,
   analyzeImageForCorrectionPaid,
@@ -169,6 +171,7 @@ interface ToolbarSelectionCache {
   graphicTypeId?: string;
   aspectRatio?: string;
   selectedModel?: string;
+  geminiImageSize?: '1K' | '2K' | '4K';
   openaiImageQuality?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto';
   openaiImageBackground?: OpenAIImageBackground;
 }
@@ -296,6 +299,7 @@ const normalizeToolbarSelection = (value: unknown): ToolbarSelectionCache | null
     normalized.openaiImageBackground = source.openaiImageBackground as OpenAIImageBackground;
   }
 
+  if (source.geminiImageSize !== undefined) normalized.geminiImageSize = normalizeGeminiImageSize(source.geminiImageSize);
   return Object.keys(normalized).length > 0 ? normalized : null;
 };
 
@@ -565,6 +569,8 @@ const App: React.FC = () => {
   });
   const [promptImageStyleReference, setPromptImageStyleReference] =
     useState<PromptImageStyleReference | null>(null);
+  const [guestImageSize, setGuestImageSize] = useState(() => normalizeGeminiImageSize(readToolbarSelection()?.geminiImageSize));
+  const [guestBackground, setGuestBackground] = useState<OpenAIImageBackground>(() => readToolbarSelection()?.openaiImageBackground || 'auto');
   const [guestSelectedModel, setGuestSelectedModel] = useState<string>(() => {
     const cachedSelection = readToolbarSelection() || readLastToolbarSelection();
     if (localStorage.getItem(GUEST_MODEL_DEFAULT_MIGRATION_KEY) !== 'true') {
@@ -1214,6 +1220,9 @@ const App: React.FC = () => {
   const selectedModel = user
     ? normalizeLegacyModelId(user.preferences.selectedModel || guestSelectedModel)
     : guestSelectedModel;
+  const geminiImageSize = normalizeGeminiImageSize(user ? user.preferences.settings?.geminiImageSize : guestImageSize);
+  const imageBackground = normalizeOpenAIImageBackground(user ? user.preferences.settings?.openaiImageBackground : guestBackground);
+  const geminiImageOptions = { imageSize: geminiImageSize, background: imageBackground };
 
   // Newest generation whose settings match the preset's PINNED fields -
   // shown as a sample thumbnail in the hover preview so the user can see
@@ -1572,17 +1581,21 @@ const App: React.FC = () => {
         aspectRatio: config.aspectRatio,
         selectedModel,
         openaiImageQuality: user?.preferences.settings?.openaiImageQuality,
-        openaiImageBackground: user?.preferences.settings?.openaiImageBackground
+        openaiImageBackground: imageBackground,
+        geminiImageSize,
       },
       user?.id
     );
   }, [
     hasHydratedToolbarState,
+    geminiImageSize,
+    imageBackground,
     config.colorSchemeId,
     config.visualStyleId,
     config.graphicTypeId,
     config.aspectRatio,
     selectedModel,
+    user?.preferences.settings?.geminiImageSize,
     user?.preferences.settings?.openaiImageQuality,
     user?.preferences.settings?.openaiImageBackground,
     user?.id
@@ -1677,7 +1690,7 @@ const App: React.FC = () => {
   const getActiveApiKey = (): string | undefined => getApiKeyForModel(selectedModel);
 
   const activeApiKey = getActiveApiKey();
-  const activeModelSupportsCredits = Boolean(SITE_FUNDED_MODEL_MILLICREDITS[selectedModel]);
+  const activeModelSupportsCredits = Boolean(getSiteFundedMillicredits(selectedModel, geminiImageSize));
   const hasUsableCredits = Boolean(billingState?.isAdmin || (billingState?.balanceMilliCredits ?? 0) > 0);
   const needsSetup = !isMemberHydrating && (user
     ? !activeApiKey && (!activeModelSupportsCredits || !hasUsableCredits)
@@ -1701,7 +1714,7 @@ const App: React.FC = () => {
   useEffect(() => {
     if (!user) return;
     if (activeApiKey) return;
-    if (SITE_FUNDED_MODEL_MILLICREDITS[selectedModel] && hasUsableCredits) return;
+    if (getSiteFundedMillicredits(selectedModel, geminiImageSize) && hasUsableCredits) return;
     const fallbackModel = [...SUPPORTED_MODELS, ...openRouterModels].find(
       (model) => model.id !== selectedModel && !!getApiKeyForModel(model.id)
     );
@@ -2007,7 +2020,7 @@ const App: React.FC = () => {
           }
           throw new Error('Your session is still loading. Please wait before generating.');
         }
-        const guestModelCost = SITE_FUNDED_MODEL_MILLICREDITS[selectedModel];
+        const guestModelCost = getSiteFundedMillicredits(selectedModel, geminiImageSize);
         if (!guestModelCost) throw new Error('Choose a model available with PixTaffy guest credits.');
         if (guestBalanceMilliCredits < guestModelCost) {
           openAuthModal('signup');
@@ -2053,6 +2066,7 @@ const App: React.FC = () => {
           modelId: selectedModel,
           prompt: buildStructuredPrompt(guestConfig),
           aspectRatio: guestAspectRatio,
+          ...geminiImageOptions,
         });
         const generation = await createGeneration(
           result,
@@ -2101,7 +2115,7 @@ const App: React.FC = () => {
       // A model can run either through the user's own key or through PixTaffy's
       // server key when it has an explicit, server-mirrored credit price.
       const missingKeys = modelIdsToRun.filter((id) => !apiKeysByModel[id]);
-      const unsupportedWithoutKey = missingKeys.filter((id) => !SITE_FUNDED_MODEL_MILLICREDITS[id]);
+      const unsupportedWithoutKey = missingKeys.filter((id) => !getSiteFundedMillicredits(id, geminiImageSize));
       if (unsupportedWithoutKey.length > 0) {
         setSettingsMode(true);
         throw new Error(
@@ -2124,7 +2138,7 @@ const App: React.FC = () => {
       const perModelRuns = prompts.length * safeCount;
       const totalRuns = perModelRuns * modelIdsToRun.length;
       const requiredMilliCredits = modelIdsToRun.reduce(
-        (sum, modelId) => sum + (apiKeysByModel[modelId] ? 0 : (SITE_FUNDED_MODEL_MILLICREDITS[modelId] ?? 0) * perModelRuns),
+        (sum, modelId) => sum + (apiKeysByModel[modelId] ? 0 : (getSiteFundedMillicredits(modelId, geminiImageSize) ?? 0) * perModelRuns),
         0
       );
       if (
@@ -2185,6 +2199,7 @@ const App: React.FC = () => {
       if (siteFundedModels.length > 0) {
         const reserved = await billingService.reserveImageBatch({
           models: siteFundedModels,
+          imageSize: geminiImageSize,
           idempotencyKey: makeRequestId(`${jobId}-batch`),
         });
         batchReservationId = reserved.reservationId;
@@ -2268,7 +2283,7 @@ const App: React.FC = () => {
       const runBatchForModel = async (modelId: string) => {
         modelId = normalizeLegacyModelId(modelId);
         const modelKey = apiKeysByModel[modelId];
-        const usePixTaffyCredits = !modelKey && Boolean(SITE_FUNDED_MODEL_MILLICREDITS[modelId]);
+        const usePixTaffyCredits = !modelKey && Boolean(getSiteFundedMillicredits(modelId, geminiImageSize));
         if (!modelKey && !usePixTaffyCredits) throw new Error(`Missing API key for ${modelId}.`);
         // Per-model aspect-ratio coercion: GPT Image 2.5 and 2.6 support wider ratios
         // than GPT Image 1.5, Gemini models support different ones, etc.
@@ -2296,7 +2311,8 @@ const App: React.FC = () => {
               modelId,
               prompt: structuredPrompt,
               aspectRatio: requestConfig.aspectRatio,
-              background: supportsOpenAIBackground(modelId) ? runOpenAIBackground : undefined,
+              background: supportsBackgroundControl(modelId) ? runOpenAIBackground : undefined,
+              imageSize: geminiImageSize,
               idempotencyKey: makeRequestId(`${jobId}-${modelId}-${job.globalIndex}`),
               batchReservationId,
             });
@@ -2307,6 +2323,7 @@ const App: React.FC = () => {
             result = await generateSvg(requestConfig, runContext, modelKey, runSystemPrompt);
           } else if (modelId.startsWith(OPENROUTER_MODEL_PREFIX)) {
             result = await generateOpenRouterImage(structuredPrompt, requestConfig, modelKey, {
+              ...geminiImageOptions,
               modelSlug: modelId.slice(OPENROUTER_MODEL_PREFIX.length),
               systemPrompt: runSystemPrompt
             });
@@ -2327,12 +2344,13 @@ const App: React.FC = () => {
               runSystemPrompt,
               modelId,
               {
+                ...geminiImageOptions,
                 influenceMode: activeStyleReference.influenceMode,
                 imageStyleDescription: activeStyleReference.styleDescription,
               }
             );
           } else {
-            result = await generateGraphic(requestConfig, runContext, modelKey, runSystemPrompt, modelId);
+            result = await generateGraphic(requestConfig, runContext, modelKey, runSystemPrompt, modelId, geminiImageOptions);
           }
           recordModelDuration(modelId, performance.now() - jobStart);
 
@@ -2649,7 +2667,8 @@ const App: React.FC = () => {
           customKey,
           refineSystemPrompt,
           selectedModel,
-          currentVersionAspectRatio || currentGeneration.config.aspectRatio
+          currentVersionAspectRatio || currentGeneration.config.aspectRatio,
+          geminiImageOptions
         );
       }
 
@@ -2799,6 +2818,7 @@ const App: React.FC = () => {
           result = await generateSvg(rerunConfig, context, customKey, rerunSystemPrompt);
         } else if (selectedModel.startsWith(OPENROUTER_MODEL_PREFIX)) {
           result = await generateOpenRouterImage(structuredPrompt, rerunConfig, customKey, {
+            ...geminiImageOptions,
             modelSlug: selectedModel.slice(OPENROUTER_MODEL_PREFIX.length),
             systemPrompt: rerunSystemPrompt
           });
@@ -2820,7 +2840,8 @@ const App: React.FC = () => {
             context,
             customKey,
             rerunSystemPrompt,
-            selectedModel
+            selectedModel,
+            geminiImageOptions
           );
         }
 
@@ -3007,7 +3028,7 @@ const App: React.FC = () => {
       }
 
       const targetModel =
-        selectedModel === 'gemini' || selectedModel === 'gemini-nano-banana-2.1' || selectedModel === 'gemini-3.1-flash-image-preview'
+        selectedModel === 'gemini' || selectedModel === 'gemini-nano-banana-3' || selectedModel === 'gemini-nano-banana-2.1' || selectedModel === 'gemini-3.1-flash-image-preview'
           ? selectedModel
           : 'gemini';
       const customKey = getApiKeyForModel(targetModel);
@@ -3072,6 +3093,7 @@ const App: React.FC = () => {
           targetModel,
           sourceAspectRatio || currentGeneration.config.aspectRatio,
           {
+            ...geminiImageOptions,
             forceAspectOnlyEdit: true,
             forceFillCanvas: true
           }
@@ -3097,6 +3119,7 @@ const App: React.FC = () => {
               targetModel,
               normalizedTarget,
               {
+                ...geminiImageOptions,
                 forceAspectOnlyEdit: true,
                 forceFillCanvas: true
               }
@@ -3127,7 +3150,8 @@ const App: React.FC = () => {
               context,
               customKey,
               user?.preferences.systemPrompt,
-              targetModel
+              targetModel,
+              geminiImageOptions
             );
           }
         } catch (qualityCheckError) {
@@ -3511,6 +3535,15 @@ const App: React.FC = () => {
     queuePreferencesWrite();
   };
 
+  const handleGeminiImageSizeChange = (value: '1K' | '2K' | '4K') => {
+    const imageSize = normalizeGeminiImageSize(value);
+    if (!user) { setGuestImageSize(imageSize); return; }
+    setUser(prev => prev ? { ...prev, preferences: { ...prev.preferences,
+      settings: { ...(prev.preferences.settings || { contributeByDefault: false }), geminiImageSize: imageSize }
+    } } : prev);
+    queuePreferencesWrite();
+  };
+
   const handleOpenAIQualityChange = (quality: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto') => {
     if (!user) return;
     // Functional update + queued persist - see handleModelChange for why.
@@ -3528,7 +3561,7 @@ const App: React.FC = () => {
   };
 
   const handleOpenAIBackgroundChange = (background: OpenAIImageBackground) => {
-    if (!user) return;
+    if (!user) { setGuestBackground(background); return; }
     setUser(prev => prev ? {
       ...prev,
       preferences: {
@@ -3556,6 +3589,7 @@ const App: React.FC = () => {
       aspectRatio: config.aspectRatio || undefined,
       svgMode: config.svgMode,
       selectedModel,
+      geminiImageSize: user.preferences.settings?.geminiImageSize,
       openaiImageQuality: user.preferences.settings?.openaiImageQuality,
       openaiImageBackground: user.preferences.settings?.openaiImageBackground,
       customInstructions: instructions || undefined
@@ -3600,6 +3634,7 @@ const App: React.FC = () => {
       setSelectedModelIds([normalizeLegacyModelId(preset.selectedModel)]);
     }
 
+    if (preset.geminiImageSize) handleGeminiImageSizeChange(preset.geminiImageSize);
     if (preset.openaiImageQuality && user) {
       handleOpenAIQualityChange(preset.openaiImageQuality);
     }
@@ -3641,6 +3676,7 @@ const App: React.FC = () => {
       aspectRatio: config.aspectRatio || undefined,
       svgMode: config.svgMode,
       selectedModel,
+      geminiImageSize: user.preferences.settings?.geminiImageSize,
       openaiImageQuality: user.preferences.settings?.openaiImageQuality,
       openaiImageBackground: user.preferences.settings?.openaiImageBackground,
       customInstructions: config.customInstructions?.trim() || undefined
@@ -3657,6 +3693,7 @@ const App: React.FC = () => {
     aspectRatio: config.aspectRatio || undefined,
     svgMode: config.svgMode,
     selectedModel,
+    geminiImageSize: user?.preferences.settings?.geminiImageSize,
     openaiImageQuality: user?.preferences.settings?.openaiImageQuality,
     openaiImageBackground: user?.preferences.settings?.openaiImageBackground,
   }), [
@@ -3667,6 +3704,7 @@ const App: React.FC = () => {
     config.aspectRatio,
     config.svgMode,
     selectedModel,
+    user?.preferences.settings?.geminiImageSize,
     user?.preferences.settings?.openaiImageQuality,
     user?.preferences.settings?.openaiImageBackground,
   ]);
@@ -3962,11 +4000,11 @@ const App: React.FC = () => {
   const missingGenerationApiKeyIds = user
     ? generationModelIdsToRun.filter((modelId) => !getApiKeyForModel(modelId))
     : generationModelIdsToRun;
-  const creditEligibleMissingIds = missingGenerationApiKeyIds.filter((modelId) => SITE_FUNDED_MODEL_MILLICREDITS[modelId]);
-  const byokOnlyMissingIds = missingGenerationApiKeyIds.filter((modelId) => !SITE_FUNDED_MODEL_MILLICREDITS[modelId]);
+  const creditEligibleMissingIds = missingGenerationApiKeyIds.filter((modelId) => getSiteFundedMillicredits(modelId, geminiImageSize));
+  const byokOnlyMissingIds = missingGenerationApiKeyIds.filter((modelId) => !getSiteFundedMillicredits(modelId, geminiImageSize));
   const canUseCredits = billingState?.isAdmin || (billingState?.balanceMilliCredits ?? 0) > 0;
   const paidMilliCreditsPerPrompt = generationModelIdsToRun.reduce(
-        (sum, modelId) => sum + (getApiKeyForModel(modelId) ? 0 : SITE_FUNDED_MODEL_MILLICREDITS[modelId] ?? 0),
+        (sum, modelId) => sum + (getApiKeyForModel(modelId) ? 0 : getSiteFundedMillicredits(modelId, geminiImageSize) ?? 0),
         0
       );
   const isGenerateSetupRequired = !user
@@ -4506,8 +4544,10 @@ const App: React.FC = () => {
             extraModels={openRouterModels}
             openaiQuality={user?.preferences.settings?.openaiImageQuality || 'auto'}
             onOpenAIQualityChange={user ? handleOpenAIQualityChange : undefined}
-            openaiBackground={user?.preferences.settings?.openaiImageBackground || 'auto'}
-            onOpenAIBackgroundChange={user ? handleOpenAIBackgroundChange : undefined}
+            geminiImageSize={geminiImageSize}
+            onGeminiImageSizeChange={handleGeminiImageSizeChange}
+            openaiBackground={imageBackground}
+            onOpenAIBackgroundChange={user || supportsGeminiTransparentBackground(selectedModel) ? handleOpenAIBackgroundChange : undefined}
             selectedModelIds={selectedModelIds}
             onModelIdsChange={setSelectedModelIds}
             setupRequired={isGenerateSetupRequired}
@@ -4724,7 +4764,7 @@ const App: React.FC = () => {
                           const modelCount = Math.max(1, job.modelIds.length);
                           const effC = Math.max(1, Math.min(DEFAULT_BATCH_CONCURRENCY * modelCount, job.total));
                           const baselinePerGen =
-                            job.modelIds.reduce((sum, modelId) => sum + Math.max(1, getModelSecondsPerGen(modelId)), 0) /
+                            job.modelIds.reduce((sum, modelId) => sum + Math.max(1, getModelSecondsPerGen(modelId, geminiImageSize)), 0) /
                             modelCount;
                           const elapsedSec = elapsedMs / 1000;
                           let perGen = baselinePerGen;

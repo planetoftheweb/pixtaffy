@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { geminiAssistCost } from "./geminiRates";
 import { enforceRateLimit } from './rateLimit';
@@ -258,6 +259,7 @@ async function reserveGuestClaim(input: {
   idempotencyKey: string;
   modelId: string;
   milliCredits: number;
+  imageSize: string;
 }): Promise<number> {
   const now = Date.now();
   const requestHash = createHash("sha256").update(input.idempotencyKey).digest("hex");
@@ -278,7 +280,7 @@ async function reserveGuestClaim(input: {
       guestSpentMilliCredits(deviceData, now),
     );
     if (existingRequest?.status === "reserved" || existingRequest?.status === "completed") {
-      if (existingRequest.modelId !== input.modelId || Number(existingRequest.milliCredits) !== input.milliCredits) {
+      if (normalizeGeminiImageSize(existingRequest.imageSize) !== input.imageSize || existingRequest.modelId !== input.modelId || Number(existingRequest.milliCredits) !== input.milliCredits) {
         throw new HttpsError("already-exists", "This guest request id belongs to a different image request.");
       }
       return Math.max(0, GUEST_GRANT_MILLICREDITS - spent);
@@ -295,6 +297,7 @@ async function reserveGuestClaim(input: {
     }
     const requestRecord = {
       modelId: input.modelId,
+      imageSize: input.imageSize,
       milliCredits: input.milliCredits,
       reservedAt: now,
       status: "reserved",
@@ -471,21 +474,22 @@ export const generateGuestImage = onCall(
       String(request.data?.background ?? "auto").toLowerCase(),
     );
     const modelId = normalizeLegacyModelId(String(request.data?.modelId ?? DEFAULT_GUEST_MODEL_ID));
+    const imageSize = normalizeGeminiImageSize(request.data?.imageSize);
     const cached = await readPaidDelivery(uid, idempotencyKey).catch((error) => {
       logger.error("Guest delivery lookup failed", { error });
       throw new HttpsError("unavailable", "PixTaffy could not safely check your guest image. Try again.");
     });
     if (cached) {
-      if (cached.modelId !== modelId) {
+      if (cached.modelId !== modelId || (supportsGeminiTransparentBackground(modelId) && (normalizeGeminiImageSize(cached.payload.imageSize) !== imageSize || (cached.payload.background || "auto") !== background))) {
         throw new HttpsError("already-exists", "This guest request id belongs to a different model.");
       }
       return cached.payload;
     }
 
-    const pricing = getPaidModelPrice(modelId);
+    const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) throw new HttpsError("failed-precondition", "This model is not available with guest credits.");
     const ip = guestRequestIp(request, uid);
-    const claimInput = { uid, installId, ip, idempotencyKey, modelId, milliCredits: pricing.milliCredits };
+    const claimInput = { uid, installId, ip, idempotencyKey, modelId, imageSize, milliCredits: pricing.milliCredits };
     await Promise.all([enforceRateLimit(uid, "images", { perHour: 20, perDay: 100 }), assertModelEnabled(modelId)]);
     const balanceMilliCredits = await reserveGuestClaim(claimInput);
 
@@ -499,11 +503,13 @@ export const generateGuestImage = onCall(
         modelSlug: pricing.openRouterModelId,
         prompt,
         aspectRatio,
-        background: supportsOpenAIBackground(modelId) ? background : "auto",
+        background: supportsOpenAIBackground(modelId) || supportsGeminiTransparentBackground(modelId) ? background : "auto",
+        imageSize,
         user: createHash("sha256").update(`pixtaffy-guest:${uid}`).digest("hex"),
         title: "PixTaffy Guest Image",
       });
       const payload = {
+        imageSize, background,
         imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,
         base64Data: generated.base64Data,
         mimeType: generated.mimeType,
@@ -570,7 +576,8 @@ export const generateWithCredits = onCall(
   async (request) => {
     const { uid, isAdmin } = requireAuth(request);
     const modelId = normalizeLegacyModelId(String(request.data?.modelId ?? ""));
-    const pricing = getPaidModelPrice(modelId);
+    const imageSize = normalizeGeminiImageSize(request.data?.imageSize);
+    const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) {
       throw new HttpsError("failed-precondition", "This model is available with BYOK only.");
     }
@@ -592,7 +599,7 @@ export const generateWithCredits = onCall(
       throw new HttpsError("unavailable", "PixTaffy could not safely check this request. Try again with the same request id.");
     });
     if (cached) {
-      if (cached.modelId !== modelId) throw new HttpsError("already-exists", "This request id belongs to a different model.");
+      if (cached.modelId !== modelId || (supportsGeminiTransparentBackground(modelId) && (normalizeGeminiImageSize(cached.payload.imageSize) !== imageSize || (cached.payload.background || "auto") !== background))) throw new HttpsError("already-exists", "This request id belongs to a different model.");
       await settleDeliveryWithRetry(cached).catch((error) => {
         logger.error("Cached paid delivery settlement is still pending", { providerRequestId: cached.providerRequestId, error });
       });
@@ -629,12 +636,14 @@ export const generateWithCredits = onCall(
         modelSlug: pricing.openRouterModelId,
         prompt,
         aspectRatio,
-        background: supportsOpenAIBackground(modelId) ? background : "auto",
+        background: supportsOpenAIBackground(modelId) || supportsGeminiTransparentBackground(modelId) ? background : "auto",
+        imageSize,
         user: createHash("sha256").update(`pixtaffy:${uid}`).digest("hex"),
         title: "PixTaffy",
       });
       const actualCostUsd = generated.actualCostUsd;
       const payload = {
+        imageSize, background,
         imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,
         base64Data: generated.base64Data,
         mimeType: generated.mimeType,

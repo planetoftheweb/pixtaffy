@@ -332,3 +332,7 @@ test('callable security stages, independent flags and shared rate buckets', asyn
     if (!existing) await deleteApp(defaultApp);
   }
 });
+
+test('Nano Banana 3 has a Gemini provider key status slot', () => {
+  assert.ok('gemini-nano-banana-3' in api.keyStatus({}));
+});

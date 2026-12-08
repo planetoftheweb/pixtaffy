@@ -1,3 +1,4 @@
+import { GEMINI_IMAGE_SIZES, normalizeGeminiImageSize, supportsGeminiTransparentBackground } from '../utils/geminiImageCapabilities';
 import { FOCUS_RING } from '../utils/focusRing';
 import { handleMenuKeyboard } from './utils/menuKeyboard';
 import { Tip } from './settings/Tip';
@@ -6,7 +7,7 @@ import { createPortal } from 'react-dom';
 import { GenerationConfig, BrandColorDefinition, VisualStyleDefinition, GraphicTypeDefinition, AspectRatioDefinition, User, Team, SvgMode, ToolbarPreset, GeneratedImage, PromptImageStyleInfluenceMode, PromptImageStyleReference } from '../types';
 import { analyzeFileOptionPaid, describeImagePaid, expandPromptPaid } from '../services/paidAiService';
 import { friendlyAiAssistError } from '../services/aiAssistGuard';
-import { SITE_FUNDED_MODEL_MILLICREDITS } from '../services/billingService';
+import { getSiteFundedMillicredits } from '../services/billingService';
 import { resourceService } from '../services/resourceService';
 import { teamService } from '../services/teamService';
 import { SUPPORTED_MODELS, MODEL_GROUP_ORDER } from '../constants';
@@ -59,7 +60,7 @@ import {
   BookmarkPlus,
   MoreHorizontal,
 } from 'lucide-react';
-import { supportsOpenAIBackground } from '../utils/openaiImageBackground';
+import { supportsBackgroundControl } from '../utils/openaiImageBackground';
 import { RichSelect } from './RichSelect';
 import { useConfirmAction } from '../hooks/useConfirmAction';
 import { AnchorRect, PresetActionPopover } from './PresetActionPopover';
@@ -98,7 +99,8 @@ const presetToolbarDiffersFromSnapshot = (
     normalizeOpenAIImageQuality(preset.openaiImageQuality) !==
       normalizeOpenAIImageQuality(current.openaiImageQuality) ||
     normalizeOpenAIImageBackground(preset.openaiImageBackground) !==
-      normalizeOpenAIImageBackground(current.openaiImageBackground)
+      normalizeOpenAIImageBackground(current.openaiImageBackground) ||
+    (supportsGeminiTransparentBackground(current.selectedModel || '') && normalizeGeminiImageSize(preset.geminiImageSize) !== normalizeGeminiImageSize(current.geminiImageSize))
   );
 };
 
@@ -211,7 +213,7 @@ const DropdownButton = ({ icon: Icon, label, isActive, onClick, subLabel, colors
         }`}
       />
     </button>
-    <Tip title={subLabel} text={disabled ? disabledReason : typeof label === 'string' ? label : titleText || 'Choose a setting'} />
+    <Tip align="right" title={subLabel} text={disabled ? disabledReason : typeof label === 'string' ? label : titleText || 'Choose a setting'} />
     {disabled && <span id={disabledReasonId} className="sr-only">{disabledReason}</span>}
     </span>
   );
@@ -255,6 +257,8 @@ interface ControlPanelProps {
     format: 'raster' | 'vector';
     group: string;
   }>;
+  geminiImageSize?: '1K' | '2K' | '4K';
+  onGeminiImageSizeChange?: (size: '1K' | '2K' | '4K') => void;
   openaiQuality?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto';
   onOpenAIQualityChange?: (quality: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto') => void;
   /** GPT Image 2.5 / 2.6 family (not mini / 1.5). */
@@ -703,6 +707,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
   selectedModel,
   onModelChange,
   extraModels = [],
+  geminiImageSize = '1K',
+  onGeminiImageSizeChange,
   openaiQuality = 'auto',
   onOpenAIQualityChange,
   openaiBackground = 'auto',
@@ -944,6 +950,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       aspectRatio: config.aspectRatio || undefined,
       svgMode: config.svgMode,
       selectedModel,
+      geminiImageSize,
       openaiImageQuality: openaiQuality,
       openaiImageBackground: openaiBackground,
     }),
@@ -954,6 +961,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       config.aspectRatio,
       config.svgMode,
       selectedModel,
+      geminiImageSize,
       openaiQuality,
       openaiBackground,
     ]
@@ -1032,7 +1040,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
           estimateBatchDuration({
             total: perModelBatchRuns,
             concurrency: DEFAULT_BATCH_CONCURRENCY,
-            secondsPerGen: getModelSecondsPerGen(id),
+            secondsPerGen: getModelSecondsPerGen(id, geminiImageSize),
           })
         );
         const totalSeconds = totals.reduce((maxSoFar, t) => Math.max(maxSoFar, t.totalSeconds), 0);
@@ -1048,10 +1056,10 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       return estimateBatchDuration({
         total: perModelBatchRuns,
         concurrency: DEFAULT_BATCH_CONCURRENCY,
-        secondsPerGen: getModelSecondsPerGen(selectedModel),
+        secondsPerGen: getModelSecondsPerGen(selectedModel, geminiImageSize),
       });
     },
-    [perModelBatchRuns, selectedModel, isMultiModelActive, effectiveSelectedModelIds]
+    [perModelBatchRuns, selectedModel, geminiImageSize, isMultiModelActive, effectiveSelectedModelIds]
   );
   const estimatedLabel = formatDuration(durationEstimate.totalSeconds);
   // Predictive batch-info ("Will run X generations…") is most useful while
@@ -1342,7 +1350,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                                     : 'hover:bg-gray-100 dark:hover:bg-[#21262d]'
                             } ${FOCUS_RING}`}
                             onClick={() => {
-                                handleChange(configKey, item.id || item.value);
+                                handleChange(configKey, configKey === 'aspectRatio' ? item.value : item.id || item.value);
                                 document.querySelector<HTMLElement>(`[data-toolbar-dropdown-trigger="${activeDropdown}"]`)?.focus();
                                 setActiveDropdown(null);
                             }}
@@ -1948,6 +1956,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
     options.aspectRatios.find(r => r.value === config.aspectRatio);
   const modelLabelMap: Record<string, string> = {
     gemini: 'Nano Banana Pro',
+    'gemini-nano-banana-3': 'Nano Banana 3',
     'gemini-nano-banana-2.1': 'Nano Banana 2.1',
     'gemini-3.1-flash-image-preview': 'Nano Banana 2',
     'gemini-3.1-flash-lite-image': 'Nano Banana 2 Lite',
@@ -2250,7 +2259,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             <div className="relative min-w-0 lg:shrink">
               <DropdownButton 
                 icon={currentRatio?.icon || Maximize} 
-                subLabel="Size" 
+                subLabel="Ratio"
                 label={currentRatio?.label.split(' ')[0] || config.aspectRatio} 
                 isActive={activeDropdown === 'size'} 
                 onClick={() => toggleDropdown('size')} 
@@ -2272,7 +2281,9 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                         ? 'GPT Image 2.5 / 2.6: 2K/4K on the 16px grid (1:3 to 3:1).'
                         : selectedModel === 'openai' || selectedModel === 'openai-mini'
                           ? 'Showing only ratios GPT Image outputs natively.'
-                          : 'Showing only ratios Nano Banana models support natively.'}
+                          : supportsGeminiTransparentBackground(selectedModel) || selectedModel === 'gemini-nano-banana-2.1'
+                            ? '14 native ratios, including 1:4, 4:1, 1:8 and 8:1.'
+                            : 'Showing the 10 ratios this Nano Banana model supports natively.'}
                   </div>
                 </ToolbarPanel>
               )}
@@ -2394,8 +2405,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                                 setModelTip({
                                   name: modelLabelMap[model.id] || model.name,
                                   description: model.description,
-                                  creditCost: SITE_FUNDED_MODEL_MILLICREDITS[model.id]
-                                    ? SITE_FUNDED_MODEL_MILLICREDITS[model.id] / 1_000
+                                  creditCost: getSiteFundedMillicredits(model.id, geminiImageSize)
+                                    ? (getSiteFundedMillicredits(model.id, geminiImageSize) ?? 0) / 1_000
                                     : undefined,
                                   x: flipLeft ? r.left - 8 : r.right + 8,
                                   y: r.top + r.height / 2,
@@ -2409,8 +2420,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                                 setModelTip({
                                   name: modelLabelMap[model.id] || model.name,
                                   description: model.description,
-                                  creditCost: SITE_FUNDED_MODEL_MILLICREDITS[model.id]
-                                    ? SITE_FUNDED_MODEL_MILLICREDITS[model.id] / 1_000
+                                  creditCost: getSiteFundedMillicredits(model.id, geminiImageSize)
+                                    ? (getSiteFundedMillicredits(model.id, geminiImageSize) ?? 0) / 1_000
                                     : undefined,
                                   x: flipLeft ? r.left - 8 : r.right + 8,
                                   y: r.top + r.height / 2,
@@ -2439,12 +2450,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                                 <Sparkles size={14} className="text-brand-teal shrink-0" />
                               )}
                               <span className="font-medium">{modelLabelMap[model.id] || model.name}</span>
-                              {SITE_FUNDED_MODEL_MILLICREDITS[model.id] && (
+                              {getSiteFundedMillicredits(model.id, geminiImageSize) && (
                                 <span
                                   className="ml-auto inline-flex min-w-5 shrink-0 items-center justify-center rounded-full bg-fuchsia-50 px-1.5 py-0.5 text-[12px] font-bold text-fuchsia-700 dark:bg-fuchsia-900/30 dark:text-fuchsia-200"
-                                  aria-label={`${SITE_FUNDED_MODEL_MILLICREDITS[model.id] / 1_000} PixTaffy credits`}
+                                  aria-label={`${(getSiteFundedMillicredits(model.id, geminiImageSize) ?? 0) / 1_000} PixTaffy credits`}
                                 >
-                                  {SITE_FUNDED_MODEL_MILLICREDITS[model.id] / 1_000}
+                                  {(getSiteFundedMillicredits(model.id, geminiImageSize) ?? 0) / 1_000}
                                 </span>
                               )}
                             </button>
@@ -2490,14 +2501,27 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
               )}
             </div>
 
-            {/* Quality (OpenAI models only — gpt-image-1.5 ignores this but is harmless) */}
-            {( selectedModel === 'openai-2.6' || selectedModel === 'openai-2.6-flare' || selectedModel === 'openai-2.5' || selectedModel === 'openai-flare' || selectedModel === 'openai-mini') && onOpenAIQualityChange && (
+            {supportsGeminiTransparentBackground(selectedModel) && onGeminiImageSizeChange && activeDropdown === 'image-size' && (
+                  <ToolbarPanel name={activeDropdown} width={224} className="mobile-dropdown-panel bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] rounded-2xl shadow-xl flex flex-col">
+                    {GEMINI_IMAGE_SIZES.map(size => (
+                      <button key={size} aria-selected={geminiImageSize === size}
+                        onClick={() => { onGeminiImageSizeChange(size); setActiveDropdown(null); }}
+                        className={`group relative min-h-11 w-full px-3 py-2.5 text-left text-sm hover:bg-brand-teal/10 ${FOCUS_RING}`}>
+                        {size}<span className="float-right text-[12px] font-semibold">{getSiteFundedMillicredits(selectedModel, size)! / 1000} credits</span>
+                        <Tip align="right" text={`${size} resolution. ${getSiteFundedMillicredits(selectedModel, size)! / 1000} PixTaffy credits. Free with your own key.`} />
+                      </button>
+                    ))}
+                  </ToolbarPanel>
+            )}
+
+            {/* Shared resolution and quality control. */}
+            {((supportsGeminiTransparentBackground(selectedModel) && onGeminiImageSizeChange) || ((selectedModel === 'openai-2.6' || selectedModel === 'openai-2.6-flare' || selectedModel === 'openai-2.5' || selectedModel === 'openai-flare' || selectedModel === 'openai-mini') && onOpenAIQualityChange)) && (
               <div className="relative min-w-0 lg:shrink">
                 <DropdownButton
                   icon={Gauge}
-                  subLabel="Quality"
+                  subLabel={supportsGeminiTransparentBackground(selectedModel) ? "Size" : "Quality"}
                   label={
-                    openaiQuality === 'auto'
+                    supportsGeminiTransparentBackground(selectedModel) ? geminiImageSize : openaiQuality === 'auto'
                       ? 'Auto'
                       : openaiQuality === 'xhigh'
                         ? 'XHigh'
@@ -2505,12 +2529,12 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                           ? 'Max'
                           : openaiQuality.charAt(0).toUpperCase() + openaiQuality.slice(1)
                   }
-                  isActive={activeDropdown === 'quality'}
-                  onClick={() => toggleDropdown('quality')}
-                  dropdownName="quality"
+                  isActive={activeDropdown === (supportsGeminiTransparentBackground(selectedModel) ? 'image-size' : 'quality')}
+                  onClick={() => toggleDropdown(supportsGeminiTransparentBackground(selectedModel) ? 'image-size' : 'quality')}
+                  dropdownName={supportsGeminiTransparentBackground(selectedModel) ? 'image-size' : 'quality'}
                   accentClass="text-orange-700 dark:text-brand-orange"
                 />
-                {activeDropdown === 'quality' && (
+                {activeDropdown === 'quality' && onOpenAIQualityChange && (
                   <ToolbarPanel name={activeDropdown} width={224} className="mobile-dropdown-panel bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] rounded-2xl shadow-xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150 flex flex-col">
                     {([
                       { id: 'auto' as const, label: 'Auto', desc: 'Model picks the best' },
@@ -2550,7 +2574,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
             )}
 
             {/* Background (GPT Image 2.5 / 2.6 family - transparent PNG/WebP alpha) */}
-            {supportsOpenAIBackground(selectedModel) && onOpenAIBackgroundChange && (
+            {supportsBackgroundControl(selectedModel) && onOpenAIBackgroundChange && (
               <div className="relative min-w-0 lg:shrink">
                 <DropdownButton
                   icon={SquareDashed}

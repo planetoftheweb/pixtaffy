@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize } from './geminiImageCapabilities';
 import { normalizeLegacyOpenRouterSlug } from './legacyModelNormalizer';
 import {
   supportsOpenAIBackgroundOpenRouterSlug,
@@ -40,6 +41,7 @@ export async function generateOpenRouterImageCore(input: {
   title?: string;
   /** GPT Image 2.5 / 2.6 via OpenRouter - maps to images API `background`. */
   background?: OpenAIImageBackground;
+  imageSize?: unknown;
 }): Promise<OpenRouterImageResult> {
   const aspect = (input.aspectRatio || "").trim().replace(/_/g, ":").replace(/\s+/g, "");
   let prompt = input.prompt;
@@ -59,7 +61,9 @@ export async function generateOpenRouterImageCore(input: {
     baseBody.background = background;
   }
   const sizes = SIZES_BY_ASPECT[aspect];
-  const attempts: Array<Record<string, unknown>> = sizes
+  const attempts: Array<Record<string, unknown>> = input.modelSlug === 'google/gemini-nano-banana-3'
+    ? [{ ...baseBody, image_size: normalizeGeminiImageSize(input.imageSize), aspect_ratio: aspect || '1:1', background }]
+    : sizes
     ? [{ ...baseBody, size: sizes[0] }, { ...baseBody, size: sizes[1] }, { ...baseBody, aspect_ratio: aspect }]
     : [aspect ? { ...baseBody, aspect_ratio: aspect } : baseBody];
 

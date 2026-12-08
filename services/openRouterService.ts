@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize } from '../utils/geminiImageCapabilities';
 import { normalizeLegacyOpenRouterSlug } from '../utils/legacyModelNormalizer';
 import { GenerationConfig, GeneratedImage } from '../types';
 import { OPENROUTER_MODEL_PREFIX } from '../constants';
@@ -57,6 +58,8 @@ export const listOpenRouterImageModels = async (): Promise<OpenRouterImageModel[
 
 interface OpenRouterGenerateOptions {
   modelSlug: string;
+  imageSize?: '1K' | '2K' | '4K';
+  background?: 'auto' | 'opaque' | 'transparent';
   systemPrompt?: string;
 }
 
@@ -112,10 +115,12 @@ export const generateOpenRouterImage = async (
     .replace(/\s+/g, '');
   const sizes = SIZE_BY_ASPECT[aspect];
   const attempts: Record<string, unknown>[] = [];
-  if (sizes) {
+  if (options.modelSlug === 'google/gemini-nano-banana-3') {
+    attempts.push({ ...base, image_size: normalizeGeminiImageSize(options.imageSize), aspect_ratio: aspect || '1:1', background: options.background || 'auto' });
+  } else if (sizes) {
     attempts.push({ ...base, size: sizes[0] }, { ...base, size: sizes[1] });
   }
-  attempts.push(aspect ? { ...base, aspect_ratio: aspect } : { ...base });
+  if (options.modelSlug !== 'google/gemini-nano-banana-3') attempts.push(aspect ? { ...base, aspect_ratio: aspect } : { ...base });
 
   let json: any = null;
   let lastError = '';

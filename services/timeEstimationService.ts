@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from '../utils/geminiImageCapabilities';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 // Rolling per-model duration estimates used for batch previews and live
 // elapsed/remaining displays.
@@ -21,6 +22,7 @@ const DEFAULT_SECONDS_PER_GEN: Record<string, number> = {
   gemini: 18,
   "gemini-3.1-flash-image-preview": 12,
   "gemini-3.1-flash-lite-image": 8,
+  "gemini-nano-banana-3": 15,
   "gemini-nano-banana-2.1": 12,
   "openai-2.6": 35,
   "openai-2.6-flare": 20,
@@ -80,10 +82,12 @@ const clampSeconds = (seconds: number): number =>
  * If we have recent samples for this model, blend them with the baseline so a
  * single outlier can't skew early estimates too far.
  */
-export const getModelSecondsPerGen = (modelId: string): number => {
+export const getModelSecondsPerGen = (modelId: string, imageSize?: unknown): number => {
   modelId = normalizeLegacyModelId(modelId);
-  const baseline =
-    DEFAULT_SECONDS_PER_GEN[modelId] ?? FALLBACK_SECONDS_PER_GEN;
+  // Larger NB3 images budget 1.5x at 2K and 3x at 4K versus 1K.
+  const multiplier = supportsGeminiTransparentBackground(modelId)
+    ? ({ '1K': 1, '2K': 1.5, '4K': 3 })[normalizeGeminiImageSize(imageSize)] : 1;
+  const baseline = (DEFAULT_SECONDS_PER_GEN[modelId] ?? FALLBACK_SECONDS_PER_GEN) * multiplier;
   const store = readStore();
   const samples = store[modelId];
   if (!samples || samples.length === 0) return baseline;

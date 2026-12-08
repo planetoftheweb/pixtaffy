@@ -12,7 +12,7 @@ const getProviderForModel = (modelId: string): ApiKeyProvider | undefined => {
   modelId = normalizeLegacyModelId(modelId);
   if (
     modelId === 'gemini' ||
-    modelId === 'gemini-nano-banana-2.1' || modelId === 'gemini-3.1-flash-image-preview' ||
+    modelId === 'gemini-nano-banana-3' || modelId === 'gemini-nano-banana-2.1' || modelId === 'gemini-3.1-flash-image-preview' ||
     modelId === 'gemini-3.1-flash-lite-image' ||
     modelId === 'gemini-svg'
   ) {
@@ -73,7 +73,7 @@ export function getApiKeyForModelFromUser(
   modelId = normalizeLegacyModelId(modelId);
   if (!user) return undefined;
   if (serverKeysEnabled()) {
-    const slots = [modelId, getProviderForModel(modelId) || '', ...(getProviderForModel(modelId) === 'gemini' ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-svg'] : [])];
+    const slots = [modelId, getProviderForModel(modelId) || '', ...(getProviderForModel(modelId) === 'gemini' ? ['gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-svg', 'gemini-nano-banana-3'] : [])];
     return slots.some(slot => user.preferences.apiKeyStatus?.[slot]?.hasKey) ? 'server-managed' : undefined;
   }
   const provider = getProviderForModel(modelId);
@@ -141,7 +141,7 @@ export function resolveAuxiliaryByokProvider(
     selectedModel === 'openai-mini';
   const geminiToolbar =
     selectedModel === 'gemini' ||
-    selectedModel === 'gemini-nano-banana-2.1' || selectedModel === 'gemini-3.1-flash-image-preview' ||
+    selectedModel === 'gemini-nano-banana-3' || selectedModel === 'gemini-nano-banana-2.1' || selectedModel === 'gemini-3.1-flash-image-preview' ||
     selectedModel === 'gemini-3.1-flash-lite-image' ||
     selectedModel === 'gemini-svg';
 

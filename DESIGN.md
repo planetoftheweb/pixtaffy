@@ -415,3 +415,9 @@ after any visible toast has been dismissed.
 (Resolved 2026-07: inert `animate-in` utilities now backed by
 `tw-animate-css`; ad-hoc red confirms migrated to `useConfirmAction`;
 toast tones split neutral/error.)
+
+### Nano Banana 3 controls
+
+Nano Banana 3 is first in the Gemini group. Size reuses the toolbar dropdown pattern with 1K, 2K and 4K choices and 2, 2 and 3 credit labels. Background reuses the existing Auto, Opaque and Transparent control. All controls use portaled Tip overlays and viewport-clamped panels. OpenAI Quality and saved presets retain their existing behavior. The application default remains openai-2.5.
+
+Opaque and Auto requests use GenerateContent imageConfig.imageSize. Transparent PNG uses Interactions v1beta response_format and never falls back. Other NB3 requests fall back to 2.1 then Pro, with supported aspect ratios rechecked for each candidate. Pro supports the selected size. No thinking override is sent.

@@ -14,6 +14,8 @@ export interface CachedPaidDelivery {
     itemReservationId: string | null;
   };
   payload: {
+    imageSize?: '1K' | '2K' | '4K';
+    background?: 'auto' | 'opaque' | 'transparent';
     imageUrl: string;
     base64Data: string;
     mimeType: string;

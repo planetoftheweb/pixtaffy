@@ -152,6 +152,7 @@ export const GRAPHIC_TYPES: GraphicTypeDefinition[] = [
 ];
 
 export const SUPPORTED_MODELS = [
+  { id: 'gemini-nano-banana-3', name: 'Nano Banana 3', description: 'Gemini Nano Banana 3', format: 'raster' as const, group: 'Gemini' as const },
   {
     id: 'gemini',
     name: 'Nano Banana Pro',
@@ -258,6 +259,7 @@ export interface OpenRouterCuratedModel {
  * or add their own slugs in Settings (`preferences.openRouterModels`).
  */
 export const OPENROUTER_CURATED_MODELS: OpenRouterCuratedModel[] = [
+  { slug: 'google/gemini-nano-banana-3', name: 'Nano Banana 3 (OR)', goodAt: 'Fast image generation with wide aspect ratios.', costPerImageUsd: 0.0336 },
   { slug: 'google/gemini-nano-banana-2.1', name: 'Nano Banana 2.1 (OR)', goodAt: 'Fast image generation with wide aspect ratios.', costPerImageUsd: 0.0336 },
   { slug: 'google/gemini-3.1-flash-image', name: 'Nano Banana 2 (OR)', goodAt: 'Image generation through OpenRouter.', costPerImageUsd: 0.067 },
   {
@@ -320,6 +322,7 @@ export const ASPECT_RATIOS: AspectRatioDefinition[] = [
  */
 export const MODEL_COST_PER_IMAGE_USD: Record<string, number> = {
   'gemini': 0.134,                          // Nano Banana Pro (Gemini 3 Pro Image, 1K/2K)
+  'gemini-nano-banana-3': 0.0336,  // Nano Banana 3 (1K)
   'gemini-nano-banana-2.1': 0.0336,  // Nano Banana 2.1 (1K)
   'gemini-3.1-flash-image-preview': 0.067,  // Nano Banana 2 (1K)
   'gemini-3.1-flash-lite-image': 0.03,      // Nano Banana 2 Lite (est.)

@@ -1,3 +1,4 @@
+import { supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 /**
  * OpenAI Images API `background` for GPT Image models that support alpha.
@@ -33,3 +34,6 @@ export const normalizeOpenAIImageBackground = (
 
 export const TRANSPARENCY_PROMPT_HINT =
   'Use a fully transparent background (alpha). Do not paint a backdrop, scene, floor, sky, or solid fill behind the subject.';
+
+export const supportsBackgroundControl = (modelId: string): boolean =>
+  supportsOpenAIBackground(modelId) || supportsGeminiTransparentBackground(modelId);

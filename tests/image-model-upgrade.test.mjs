@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { test } from 'node:test';
+const capabilities = {};
+vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../functions/src/geminiImageCapabilities.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: capabilities });
 const normalizer = {};
 vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../functions/src/legacyModelNormalizer.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: normalizer });
 const read = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -22,6 +24,8 @@ for (const path of ['services/geminiService.ts', 'functions/src/agentGenerateIma
     for (const [picker, api] of [['gemini-nano-banana-2.1', 'gemini-nano-banana-2.1'], ['gemini-3.1-flash-image-preview', 'gemini-3.1-flash-image'], ['gemini-3.1-flash-image', 'gemini-3.1-flash-image'], ['gemini-3.1-flash-lite-image', 'gemini-3.1-flash-lite-image']]) {
       assert.deepEqual(Array.from(candidates(picker)), [api, 'gemini-3-pro-image']);
     }
+    assert.deepEqual(Array.from(candidates('gemini-nano-banana-3')), ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3-pro-image']);
+    assert.equal(ui('gemini-nano-banana-3'), 'gemini-nano-banana-3');
     assert.deepEqual(Array.from(candidates('gemini')), ['gemini-3-pro-image']);
     if (ui) {
       assert.equal(ui('gemini-3.1-flash-image'), 'gemini-3.1-flash-image-preview');
@@ -87,7 +91,7 @@ test('every Gemini picker resolves only GA API and OpenRouter model strings', as
   const { resolveModel } = await import('../scripts/smoke-image-models.mjs');
   const pickers = ['gemini', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image-preview', 'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image'];
   const prices = {};
-  vm.runInNewContext(ts.transpileModule(read('functions/src/pricing.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: prices, require: () => normalizer });
+  vm.runInNewContext(ts.transpileModule(read('functions/src/pricing.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: prices, require: name => name.includes('geminiImageCapabilities') ? capabilities : normalizer });
   const keySource = read('functions/src/userApiKeys.ts');
   const expression = keySource.match(/generateContent\(\{ model: (isSvg[^,]+), contents:/)[1];
   const keyModel = new Function('model', 'isSvg', `return ${expression}`);
@@ -106,7 +110,7 @@ test('every Gemini picker resolves only GA API and OpenRouter model strings', as
   // Each runtime occurrence has a reviewed alias role. New occurrences require review.
   const { execFileSync } = await import('node:child_process');
   const audit = execFileSync('git', ['grep', '-n', 'image-preview', '--', '*.ts', '*.tsx', '*.js', '*.mjs', ':!tests/*', ':!.harness-runs/*'], { cwd: new URL('..', import.meta.url), env: { ...process.env, GIT_CONFIG_COUNT: '0' }, encoding: 'utf8' });
-  const allowed = new Set(['App.tsx', 'constants.ts', 'components/AdminPage.tsx', 'components/ControlPanel.tsx', 'components/ImageDisplay.tsx', 'components/RecentGenerations.tsx', 'functions/src/agentGenerateImage.ts', 'functions/src/pricing.ts', 'functions/src/pricing.test.ts', 'functions/src/userApiKeys.ts', 'mcp/index.js', 'services/aspectRatioService.ts', 'services/billingService.ts', 'services/correctionAnalysisRouter.ts', 'services/geminiService.ts', 'services/svgService.ts', 'services/timeEstimationService.ts', 'scripts/smoke-image-models.mjs']);
+  const allowed = new Set(['App.tsx', 'constants.ts', 'components/AdminPage.tsx', 'components/ControlPanel.tsx', 'components/ImageDisplay.tsx', 'components/RecentGenerations.tsx', 'functions/src/agentGenerateImage.ts', 'functions/src/pricing.ts', 'functions/src/pricing.test.ts', 'functions/src/userApiKeys.ts', 'mcp/index.js', 'functions/src/geminiImageCapabilities.ts', 'services/aspectRatioService.ts', 'services/billingService.ts', 'services/correctionAnalysisRouter.ts', 'services/geminiService.ts', 'services/svgService.ts', 'services/timeEstimationService.ts', 'scripts/smoke-image-models.mjs']);
   for (const line of audit.trim().split('\n')) {
     assert.ok(allowed.has(line.split(':')[0]), line);
     assert.ok(!/model:\s*['"]gemini-[^'"]*-preview['"]/.test(line), line);

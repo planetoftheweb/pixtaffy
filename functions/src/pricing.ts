@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 export interface PaidModelPrice {
   requestedModelId: string;
@@ -47,6 +48,12 @@ const PRICES: Record<string, Omit<PaidModelPrice, "requestedModelId">> = {
     costCeilingUsd: 0.14,
     label: "GPT Image 2.6",
   },
+  "openrouter:google/gemini-nano-banana-3": {
+    openRouterModelId: "google/gemini-nano-banana-3",
+    milliCredits: 2_000,
+    costCeilingUsd: 0.14,
+    label: "Nano Banana 3",
+  },
   "openrouter:google/gemini-nano-banana-2.1": {
     openRouterModelId: "google/gemini-nano-banana-2.1",
     milliCredits: 2_000,
@@ -64,6 +71,12 @@ const PRICES: Record<string, Omit<PaidModelPrice, "requestedModelId">> = {
     milliCredits: 2_000,
     costCeilingUsd: 0.14,
     label: "Nano Banana Pro",
+  },
+  "gemini-nano-banana-3": {
+    openRouterModelId: "google/gemini-nano-banana-3",
+    milliCredits: 2_000,
+    costCeilingUsd: 0.14,
+    label: "Nano Banana 3",
   },
   "gemini-nano-banana-2.1": {
     openRouterModelId: "google/gemini-nano-banana-2.1",
@@ -118,9 +131,11 @@ const PRICES: Record<string, Omit<PaidModelPrice, "requestedModelId">> = {
 export const paidModelPrices = (): PaidModelPrice[] =>
   Object.entries(PRICES).map(([requestedModelId, price]) => ({ requestedModelId, ...price }));
 
-export const getPaidModelPrice = (modelId: string): PaidModelPrice | null => {
+export const getPaidModelPrice = (modelId: string, options?: { imageSize?: unknown }): PaidModelPrice | null => {
   modelId = normalizeLegacyModelId(modelId);
-  const price = PRICES[modelId];
+  const base = PRICES[modelId];
+  const price = base && supportsGeminiTransparentBackground(modelId) && normalizeGeminiImageSize(options?.imageSize) === '4K'
+    ? { ...base, milliCredits: 3_000 as const, costCeilingUsd: 0.22 } : base;
   return price ? { requestedModelId: modelId, ...price } : null;
 };
 

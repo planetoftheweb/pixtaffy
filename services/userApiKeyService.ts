@@ -32,12 +32,12 @@ const source = async (image: GeneratedImage) => {
   const resolved = await resolveImageInputForRefinement(image);
   return { base64Data: resolved.base64Data, mimeType: resolved.mimeType };
 };
-const serverGenerateGraphic: typeof import('./geminiService').generateGraphic = (config, context, _key, systemPrompt, model = 'gemini') =>
-  generateWithUserKey({ config, context, systemPrompt, model });
+const serverGenerateGraphic: typeof import('./geminiService').generateGraphic = (config, context, _key, systemPrompt, model = 'gemini', options) =>
+  generateWithUserKey({ config, context, systemPrompt, model, ...options });
 const serverGenerateGraphicWithStyleReference: typeof import('./geminiService').generateGraphicWithStyleReference = async (image, prompt, config, context, _key, systemPrompt, model = 'gemini', options) =>
-  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'style', options });
+  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'style', options, imageSize: options?.imageSize, background: options?.background });
 const serverRefineGraphic: typeof import('./geminiService').refineGraphic = async (image, prompt, config, context, _key, systemPrompt, model = 'gemini', previousAspectRatio, options) =>
-  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'refine', previousAspectRatio, options });
+  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'refine', previousAspectRatio, options, imageSize: options?.imageSize, background: options?.background });
 const serverGenerateOpenAIImage: typeof import('./openaiService').generateOpenAIImage = (prompt, config, _key, options = {}) =>
   generateWithUserKey({ prompt, config, ...options, model: options.modelId || 'openai' });
 const serverRefineOpenAIImage: typeof import('./openaiService').refineOpenAIImage = async (image, prompt, config, context, _key, options = {}) =>

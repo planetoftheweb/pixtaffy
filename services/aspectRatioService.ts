@@ -1,3 +1,4 @@
+import { GEMINI_EXTENDED_ASPECT_RATIOS } from '../utils/geminiImageCapabilities';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 import { ASPECT_RATIOS } from '../constants';
 import { AspectRatioDefinition } from '../types';
@@ -39,6 +40,10 @@ export const OPENAI_2_ALLOWED_ASPECT_RATIOS = [
 ] as const;
 
 const GEMINI_LABELS: Record<string, string> = {
+  '1:4': 'Tall Banner (1:4)',
+  '4:1': 'Wide Banner (4:1)',
+  '1:8': 'Vertical Strip (1:8)',
+  '8:1': 'Horizontal Strip (8:1)',
   '1:1': 'Square (1:1)',
   '2:3': 'Tall Portrait (2:3)',
   '3:2': 'Classic Photo (3:2)',
@@ -133,6 +138,7 @@ const buildFilteredRatios = (
     if (existing) {
       return {
         ...existing,
+        scope: existing.scope || 'system',
         value,
         label: labels[value],
         name: labels[value]
@@ -192,6 +198,10 @@ export const getAspectRatiosForModel = (
 ): AspectRatioDefinition[] => {
   modelId = normalizeLegacyModelId(modelId);
   const source = dedupeByValue(allRatios?.length ? allRatios : ASPECT_RATIOS);
+
+  if (['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'openrouter:google/gemini-nano-banana-3', 'openrouter:google/gemini-nano-banana-2.1'].includes(modelId)) {
+    return buildFilteredRatios(GEMINI_EXTENDED_ASPECT_RATIOS, GEMINI_LABELS, source);
+  }
 
   if (
     modelId === 'gemini' ||
