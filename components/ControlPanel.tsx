@@ -2503,14 +2503,18 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
             {supportsGeminiTransparentBackground(selectedModel) && onGeminiImageSizeChange && activeDropdown === 'image-size' && (
                   <ToolbarPanel name={activeDropdown} width={224} className="mobile-dropdown-panel bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] rounded-2xl shadow-xl flex flex-col">
+                    <div role="listbox" aria-label="Image size">
                     {GEMINI_IMAGE_SIZES.map(size => (
-                      <button key={size} aria-selected={geminiImageSize === size}
+                      <button key={size} role="option" aria-selected={geminiImageSize === size}
                         onClick={() => { onGeminiImageSizeChange(size); setActiveDropdown(null); }}
-                        className={`group relative min-h-11 w-full px-3 py-2.5 text-left text-sm hover:bg-brand-teal/10 ${FOCUS_RING}`}>
+                        className={`group relative min-h-11 w-full px-3 py-2.5 text-left text-sm border-l-2 transition-colors ${geminiImageSize === size
+                          ? 'bg-brand-teal/10 text-brand-teal font-semibold border-brand-teal'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-[#21262d] border-transparent'} ${FOCUS_RING}`}>
                         {size}<span className="float-right text-[12px] font-semibold">{getSiteFundedMillicredits(selectedModel, size)! / 1000} credits</span>
                         <Tip align="right" text={`${size} resolution. ${getSiteFundedMillicredits(selectedModel, size)! / 1000} PixTaffy credits. Free with your own key.`} />
                       </button>
                     ))}
+                    </div>
                   </ToolbarPanel>
             )}
 

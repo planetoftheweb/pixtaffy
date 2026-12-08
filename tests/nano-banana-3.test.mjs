@@ -422,3 +422,79 @@ test('server Gemini helper enforces opaque via Interactions without a GenerateCo
   assert.equal(output.modelId, NB3);
   assert.equal(calls, 1);
 });
+
+function serverUserKeyAdapter({ openRouter, generateContent, create, resolveKey = async () => 'synthetic-key' } = {}) {
+  const source = read('functions/src/userApiKeys.ts');
+  const section = source.slice(source.indexOf('export const generateWithUserKey ='), source.indexOf('// Admin tables cannot'));
+  return evaluate(section, {
+    ...capabilities, normalizeLegacyModelId: normalizer.normalizeLegacyModelId,
+    onCall: (_options, handler) => handler, options: {}, enabled: async () => 'synthetic-user',
+    resolveUserApiKey: resolveKey, HttpsError: MockHttpsError,
+    UserKeyProviderError: class extends Error {}, warn() {},
+    generateOpenRouterImageCore: openRouter,
+    GoogleGenAI: class { constructor() { this.models = { generateContent }; this.interactions = { create }; } },
+  }).generateWithUserKey;
+}
+
+test('server-held OpenRouter keys preserve old-model options and refuse explicit NB3 backgrounds clearly before provider access', async () => {
+  const calls = [];
+  let keyReads = 0;
+  const handler = serverUserKeyAdapter({
+    resolveKey: async () => { keyReads++; return 'synthetic-key'; },
+    openRouter: async request => { calls.push(plain(request)); return image; },
+  });
+  for (const model of ['openrouter:openai/gpt-image-2.5', 'openrouter:google/gemini-3-pro-image']) {
+    for (const background of ['auto', 'opaque', 'transparent']) {
+      await handler({ data: { model, prompt: 'Synthetic', config, imageSize: '4K', background } });
+      const request = calls.at(-1);
+      assert.equal(Object.hasOwn(request, 'background'), false, 'legacy provider default stays auto');
+      assert.equal(Object.hasOwn(request, 'imageSize'), false);
+    }
+  }
+  const before = { calls: calls.length, keyReads };
+  for (const background of ['opaque', 'transparent']) {
+    await assert.rejects(handler({ data: { model: `openrouter:google/${NB3}`, prompt: 'Synthetic', background } }),
+      error => error.code === 'failed-precondition' && /own Gemini key/.test(error.message));
+  }
+  assert.equal(calls.length, before.calls);
+  assert.equal(keyReads, before.keyReads);
+  await handler({ data: { model: `openrouter:google/${NB3}`, prompt: 'Synthetic', imageSize: '4K', background: 'auto' } });
+  assert.equal(calls.at(-1).imageSize, '4K');
+  assert.equal(calls.at(-1).background, 'auto');
+});
+
+test('server-held NB3 generate, style and refine deliver system guidance once for every background', async () => {
+  const requests = [];
+  const handler = serverUserKeyAdapter({
+    generateContent: async request => { requests.push(plain(request)); return result; },
+    create: async request => { requests.push(plain(request)); return { output_image: { data: image.base64Data, mime_type: 'image/png' } }; },
+  });
+  for (const action of ['generate', 'style', 'refine']) {
+    for (const background of ['auto', 'opaque', 'transparent']) {
+      await handler({ data: { model: NB3, action, prompt: 'Synthetic change', config, context, image,
+        systemPrompt: 'UNIQUE_SYNTHETIC_GUIDANCE', background, imageSize: '2K' } });
+      const request = requests.at(-1);
+      assert.equal(JSON.stringify(request).split('UNIQUE_SYNTHETIC_GUIDANCE').length - 1, 1);
+      assert.equal(request.system_instruction, undefined);
+      assert.equal(request.config?.systemInstruction, undefined);
+      if (background === 'auto') assert.ok(request.contents[0].parts[0].text.includes('UNIQUE_SYNTHETIC_GUIDANCE'));
+      else assert.ok(request.input[0].text.includes('UNIQUE_SYNTHETIC_GUIDANCE'));
+    }
+    await handler({ data: { model: 'gemini', action, prompt: 'Synthetic change', config, systemPrompt: 'LEGACY_GUIDANCE', image } });
+    const legacy = requests.at(-1);
+    assert.equal(legacy.model, 'gemini-3-pro-image');
+    assert.equal(legacy.config.systemInstruction, undefined);
+    assert.equal(JSON.stringify(legacy).split('LEGACY_GUIDANCE').length - 1, 1);
+  }
+});
+
+test('Size panel exposes a labeled listbox with selected teal options and 44px rows', () => {
+  const source = read('components/ControlPanel.tsx');
+  const panel = source.slice(source.indexOf('            {supportsGeminiTransparentBackground(selectedModel) && onGeminiImageSizeChange'), source.indexOf('            {/* Shared resolution and quality control. */}'));
+  assert.match(panel, /role="listbox" aria-label="Image size"/);
+  assert.match(panel, /role="option" aria-selected=\{geminiImageSize === size\}/);
+  assert.match(panel, /min-h-11/);
+  assert.match(panel, /geminiImageSize === size[\s\S]*bg-brand-teal\/10 text-brand-teal font-semibold border-brand-teal/);
+  assert.match(panel, /<Tip align="right"/);
+  assert.doesNotMatch(panel, /\btitle=/);
+});
