@@ -57,7 +57,7 @@ An AI-powered brand design studio that helps you generate cohesive visual assets
     *   **Authentication:** Email/Password & Profile Management
     *   **Firestore:** Real-time NoSQL Database (Normalized Structure)
     *   **Storage:** Profile photos & Asset storage
-*   **AI:** Google Gemini (`gemini-3-pro-image`, `gemini-3.1-flash-image`, `gemini-nano-banana-2.1`, `gemini-flash-latest`) and OpenAI (`gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-1-mini`, `gpt-image-1.5`)
+*   **AI:** Google Gemini (`gemini-3-pro-image`, `gemini-3.1-flash-image`, `gemini-nano-banana-3`, `gemini-nano-banana-2.1`, `gemini-flash-latest`) and OpenAI (`gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.5-flare`, `gpt-image-1-mini`, `gpt-image-1.5`)
 *   **Icons:** Lucide React
 *   **Font:** Mona Sans & Inter
 

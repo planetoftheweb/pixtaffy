@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { stagingOrigins } from "./corsOrigins";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
@@ -475,6 +476,8 @@ export async function releaseReservation(input: {
 interface BatchModelRequest {
   modelId: string;
   count: number;
+  imageSize?: string;
+  background?: string;
 }
 
 const batchItemRef = (reservationId: string, itemId: string) =>
@@ -491,25 +494,36 @@ export const reserveImageBatch = onCall(callableOptions, async (request) => {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Sign in to use PixTaffy credits.");
   const isAdmin = request.auth?.token?.admin === true;
-  await ensureStarterGrant(uid, isVerified(request));
   const idempotencyKey = validRequestKey(request.data?.idempotencyKey, "batch request id");
   const rawModels = Array.isArray(request.data?.models) ? request.data.models : [];
   const models: BatchModelRequest[] = rawModels.map((raw: unknown) => {
     const value = (raw ?? {}) as Record<string, unknown>;
-    return { modelId: normalizeLegacyModelId(String(value.modelId ?? "")), count: Math.floor(Number(value.count ?? 0)) };
+    return {
+      modelId: normalizeLegacyModelId(String(value.modelId ?? "")),
+      count: Math.floor(Number(value.count ?? 0)),
+      imageSize: normalizeGeminiImageSize(value.imageSize ?? request.data?.imageSize),
+      background: String(value.background ?? "auto").toLowerCase(),
+    };
   });
   const totalImages = models.reduce((sum, item) => sum + item.count, 0);
   if (models.length === 0 || models.some((item) => item.count <= 0) || totalImages > 15) {
     throw new HttpsError("invalid-argument", "A paid batch must contain between 1 and 15 images.");
   }
   const modelCounts: Record<string, number> = {};
+  const sizeCounts: Record<string, number> = {};
   let totalMilliCredits = 0;
   for (const item of models) {
-    const pricing = getPaidModelPrice(item.modelId);
+    if (supportsGeminiTransparentBackground(item.modelId) && item.background !== "auto") {
+      throw new HttpsError("failed-precondition", "Explicit Nano Banana 3 backgrounds need your own Gemini key.");
+    }
+    const pricing = getPaidModelPrice(item.modelId, { imageSize: item.imageSize });
     if (!pricing) throw new HttpsError("failed-precondition", `${item.modelId} is BYOK-only.`);
     modelCounts[item.modelId] = (modelCounts[item.modelId] ?? 0) + item.count;
+    const sizeKey = `${item.modelId}:${supportsGeminiTransparentBackground(item.modelId) ? item.imageSize : '1K'}`;
+    sizeCounts[sizeKey] = (sizeCounts[sizeKey] ?? 0) + item.count;
     totalMilliCredits += pricing.milliCredits * item.count;
   }
+  await ensureStarterGrant(uid, isVerified(request));
   const reservation = await reserveCredits({
     uid,
     milliCredits: totalMilliCredits,
@@ -525,6 +539,8 @@ export const reserveImageBatch = onCall(callableOptions, async (request) => {
       batch: true,
       expectedItems: totalImages,
       modelCounts,
+      sizeCounts,
+      claimedSizeCounts: {},
       claimedModelCounts: {},
       unassignedAllocations: (snap.data()?.allocations ?? []) as CreditAllocation[],
       balanceMilliCreditsAfterReserve: reservation.balanceMilliCredits,
@@ -545,6 +561,7 @@ export async function claimBatchReservationItem(input: {
   itemId: string;
   modelId: string;
   milliCredits: number;
+  imageSize?: unknown;
 }): Promise<{ itemReservationId: string; balanceMilliCredits: number }> {
   const now = Date.now();
   const parentRef = reservationRef(input.reservationId);
@@ -558,6 +575,14 @@ export async function claimBatchReservationItem(input: {
       throw new HttpsError("failed-precondition", "Batch credit reservation is not active.");
     }
     if (itemSnap.exists) throw new HttpsError("already-exists", "This batch item was already submitted.");
+    const imageSize = supportsGeminiTransparentBackground(input.modelId) ? normalizeGeminiImageSize(input.imageSize) : '1K';
+    const sizeKey = `${input.modelId}:${imageSize}`;
+    const sizeExpected = Number(parent.sizeCounts?.[sizeKey] ?? (imageSize === '1K' && !parent.sizeCounts ? parent.modelCounts?.[input.modelId] : 0) ?? 0);
+    const sizeClaimed = Number(parent.claimedSizeCounts?.[sizeKey] ?? 0);
+    const pricing = getPaidModelPrice(input.modelId, { imageSize });
+    if (sizeClaimed >= sizeExpected || !pricing || pricing.milliCredits !== input.milliCredits) {
+      throw new HttpsError("failed-precondition", "Batch size or price does not match the reservation.");
+    }
     const expected = Number(parent.modelCounts?.[input.modelId] ?? 0);
     const alreadyClaimed = Number(parent.claimedModelCounts?.[input.modelId] ?? 0);
     if (alreadyClaimed >= expected) {
@@ -570,6 +595,7 @@ export async function claimBatchReservationItem(input: {
     if (!split) throw new HttpsError("resource-exhausted", "The batch reservation has no remaining credits.");
     tx.update(parentRef, {
       unassignedAllocations: split.remaining,
+      claimedSizeCounts: { ...(parent.claimedSizeCounts ?? {}), [sizeKey]: sizeClaimed + 1 },
       claimedModelCounts: {
         ...(parent.claimedModelCounts ?? {}),
         [input.modelId]: alreadyClaimed + 1,
@@ -579,6 +605,7 @@ export async function claimBatchReservationItem(input: {
     tx.set(itemRef, {
       uid: input.uid,
       parentReservationId: input.reservationId,
+      imageSize,
       itemId: input.itemId,
       state: "reserved",
       milliCredits: Math.floor(input.milliCredits),

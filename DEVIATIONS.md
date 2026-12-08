@@ -1,0 +1,6 @@
+# Nano Banana 3 contract decisions
+
+- OpenRouter uses the documented resolution parameter on POST /api/v1/images, rather than the image_size proposed in the initial acceptance. Its NB3 endpoint catalog advertises resolution, aspect_ratio, n and input_references, but not background or output_format. Explicit Opaque and Transparent are refused before any credit reservation or provider call. Auto supports credits and OpenRouter BYOK.
+- Gemini BYOK explicit Opaque and Transparent both use Interactions v1beta with response_format.background and PNG output. Neither falls back because fallback models cannot enforce this contract. Only Auto uses GenerateContent and the NB3, 2.1, Pro fallback chain. This honors explicit Opaque even for prompts or reference images containing alpha.
+- Verified official sources: https://openrouter.ai/docs/api/api-reference/images/generate-an-image and https://openrouter.ai/api/v1/images/models/google/gemini-nano-banana-3/endpoints and https://aistudio.google.com/docs/image-generation and https://aistudio.google.com/api-reference/generate-content.
+- No SDK upgrade is required. Installed serializers preserve GenerateContent imageSize and Interactions response_format. Live staging smoke is skipped because staging has no Gemini server credential. Mock tests establish request and billing behavior, not live model support.

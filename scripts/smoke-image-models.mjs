@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 
 export function resolveModel(model) {
-  const resolved = ({ gemini: 'gemini-3-pro-image', 'gemini-3.1-flash-image-preview': 'gemini-3.1-flash-image', 'openai-2.6': 'gpt-image-2.6-sunburst', 'openai-2.6-flare': 'gpt-image-2.6-flare' })[model] || model;
+  const resolved = ({ 'gemini-nano-banana-3': 'gemini-nano-banana-3', gemini: 'gemini-3-pro-image', 'gemini-3.1-flash-image-preview': 'gemini-3.1-flash-image', 'openai-2.6': 'gpt-image-2.6-sunburst', 'openai-2.6-flare': 'gpt-image-2.6-flare' })[model] || model;
   if (!/^[a-z0-9.-]+$/.test(resolved) || (resolved.startsWith('gemini') && resolved.endsWith('-preview'))) throw new Error('Unsupported model');
   return resolved;
 }
@@ -103,7 +103,7 @@ export async function run(args, deps = {}) {
       let data;
       if (backend === 'vertex') {
         const GoogleGenAI = deps.GoogleGenAI || await loadGoogleGenAI();
-        const ai = new GoogleGenAI({ vertexai: true, project: options.project, location: options.location });
+        const ai = new GoogleGenAI({ vertexai: true, project: options.project, location: apiModel === 'gemini-nano-banana-3' ? 'global' : options.location });
         data = await ai.models.generateContent({ model: apiModel, contents, config });
       } else {
         const response = await (deps.fetch || fetch)(openai ? 'https://api.openai.com/v1/images/generations' : `https://generativelanguage.googleapis.com/v1beta/models/${apiModel}:generateContent`, {
@@ -122,7 +122,7 @@ export async function run(args, deps = {}) {
       const usage = data.usage || data.usageMetadata || {};
       const input = usage.input_tokens || usage.promptTokenCount || 0;
       const output = usage.output_tokens || usage.candidatesTokenCount || 0;
-      log({ ...result, status: 'ok', latencyMs: Math.round(performance.now() - start), usageTokens: usage, estCostUsd: openai ? (input * 5 + output * 30) / 1e6 : ({ 'gemini-nano-banana-2.1': 0.0336, 'gemini-3-pro-image': 0.134 })[apiModel] || 0.067 });
+      log({ ...result, status: 'ok', latencyMs: Math.round(performance.now() - start), usageTokens: usage, estCostUsd: openai ? (input * 5 + output * 30) / 1e6 : ({ 'gemini-nano-banana-3': 0.0336, 'gemini-nano-banana-2.1': 0.0336, 'gemini-3-pro-image': 0.134 })[apiModel] || 0.067 });
     } catch (error) {
       log({ ...result, latencyMs: Math.round(performance.now() - start), reason: safeError(error, backend) });
       exitCode = 1;

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added Nano Banana 3 (codename "Neon Banana") with 14 ratios, 1K/2K/4K sizes, transparent PNG, style references and refinement. Size costs are 2, 2 and 3 credits. Explicit Opaque and Transparent require your own Gemini key; credits and OpenRouter support Auto. Nano Banana 2.1 also gets 14 ratios. The default stays GPT Image 2.5 and saved presets are unchanged.
+
+
 - GPT Image 2 (`openai-2`, `gpt-image-2`, `openai/gpt-image-2`) retired; saved selections now use GPT Image 2.6 (`openai-2.6`, `gpt-image-2.6-sunburst`). Legacy model IDs migrate in memory to Sunburst.
 
 ## 0.33.0

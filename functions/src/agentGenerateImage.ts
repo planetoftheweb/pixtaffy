@@ -1,3 +1,4 @@
+import { GEMINI_EXTENDED_ASPECT_RATIOS } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { resolveUserApiKey, USER_API_KEYS_ENCRYPTION_KEY } from './userApiKeys';
 /**
@@ -30,6 +31,7 @@ const REGION = "us-central1";
 const MAX_BATCH_PROMPTS = 15;
 const INBOX_FOLDER_ID = "folder-inbox";
 
+const NANO_BANANA_3_MODEL = 'gemini-nano-banana-3';
 const NANO_BANANA_PRO_MODEL = "gemini-3-pro-image";
 const NANO_BANANA_2_UI_MODEL = "gemini-3.1-flash-image-preview";
 const NANO_BANANA_2_1_MODEL = "gemini-nano-banana-2.1";
@@ -146,9 +148,11 @@ interface AspectRatioRow {
 const getAspectRatiosForModel = (modelId: string, source: AspectRatioRow[]): AspectRatioRow[] => {
   modelId = normalizeLegacyModelId(modelId);
   let allowed: readonly string[];
-  if (
+  if (modelId === NANO_BANANA_3_MODEL || modelId === NANO_BANANA_2_1_MODEL) {
+    allowed = GEMINI_EXTENDED_ASPECT_RATIOS;
+  } else if (
     modelId === "gemini" ||
-    modelId === NANO_BANANA_2_1_MODEL || modelId === NANO_BANANA_2_UI_MODEL || modelId === NANO_BANANA_2_MODEL ||
+    modelId === NANO_BANANA_2_UI_MODEL || modelId === NANO_BANANA_2_MODEL ||
     modelId === NANO_BANANA_2_LITE_MODEL
   ) {
     allowed = GEMINI_ALLOWED_ASPECT_RATIOS;
@@ -511,6 +515,7 @@ const extractImageFromGeminiResponse = (
 };
 
 const getGeminiImageModelCandidates = (selectedModel?: string): readonly string[] => {
+  if (selectedModel === NANO_BANANA_3_MODEL) return [NANO_BANANA_3_MODEL, NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
   if (selectedModel === NANO_BANANA_2_LITE_MODEL)
     return [NANO_BANANA_2_LITE_MODEL, NANO_BANANA_PRO_MODEL];
   if (selectedModel === NANO_BANANA_2_1_MODEL) return [NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
@@ -520,6 +525,7 @@ const getGeminiImageModelCandidates = (selectedModel?: string): readonly string[
 };
 
 const getUiModelIdForGeminiImageModel = (generationModel: string): string => {
+  if (generationModel === NANO_BANANA_3_MODEL) return NANO_BANANA_3_MODEL;
   if (generationModel === NANO_BANANA_2_LITE_MODEL) return NANO_BANANA_2_LITE_MODEL;
   if (generationModel === NANO_BANANA_2_1_MODEL) return NANO_BANANA_2_1_MODEL;
   if (generationModel === NANO_BANANA_2_MODEL || generationModel === NANO_BANANA_2_UI_MODEL) return NANO_BANANA_2_UI_MODEL;
@@ -535,7 +541,6 @@ async function generateGeminiImage(
   allAspectRatios: AspectRatioRow[],
 ): Promise<{ base64Data: string; mimeType: string }> {
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
-  const safeAspectRatio = getSafeAspectRatioForModel(getUiModelIdForGeminiImageModel(selectedModel), cfg.aspectRatio, allAspectRatios);
   const generationModels = getGeminiImageModelCandidates(selectedModel);
   let lastError: unknown;
 
@@ -544,7 +549,7 @@ async function generateGeminiImage(
     try {
       const baseConfig = {
         responseModalities: ["TEXT", "IMAGE"] as unknown as string[],
-        imageConfig: { aspectRatio: safeAspectRatio },
+        imageConfig: { aspectRatio: getSafeAspectRatioForModel(getUiModelIdForGeminiImageModel(generationModel), cfg.aspectRatio, allAspectRatios) },
       };
       const configWithSi =
         systemPromptEffective && systemPromptEffective.trim()
@@ -1261,7 +1266,7 @@ export const agentGenerateImage = onRequest(
             });
           } else if (
             selectedModel === "gemini" ||
-            selectedModel === NANO_BANANA_2_1_MODEL || selectedModel === NANO_BANANA_2_UI_MODEL || selectedModel === NANO_BANANA_2_MODEL ||
+            selectedModel === NANO_BANANA_3_MODEL || selectedModel === NANO_BANANA_2_1_MODEL || selectedModel === NANO_BANANA_2_UI_MODEL || selectedModel === NANO_BANANA_2_MODEL ||
             selectedModel === NANO_BANANA_2_LITE_MODEL
           ) {
             const geminiPrompt = constructGeminiPrompt(config, ctx);

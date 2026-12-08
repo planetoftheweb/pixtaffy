@@ -31,6 +31,8 @@ export const presetToolbarDiffersFromSnapshot = (
       normalizeOpenAIImageQuality(current.openaiImageQuality) ||
     normalizeOpenAIImageBackground(preset.openaiImageBackground) !==
       normalizeOpenAIImageBackground(current.openaiImageBackground) ||
+    ((current.selectedModel === 'gemini-nano-banana-3' || current.selectedModel === 'openrouter:google/gemini-nano-banana-3') &&
+      (preset.geminiImageSize || '1K') !== (current.geminiImageSize || '1K')) ||
     (preset.customInstructions?.trim() || undefined) !==
       (current.customInstructions?.trim() || undefined)
   );
@@ -53,6 +55,7 @@ export const sanitizeToolbarPreset = (raw: unknown): ToolbarPreset | null => {
   if (p.aspectRatio) preset.aspectRatio = p.aspectRatio;
   if (p.svgMode) preset.svgMode = p.svgMode;
   if (p.selectedModel) preset.selectedModel = normalizeLegacyModelId(p.selectedModel);
+  if (p.geminiImageSize && ['1K', '2K', '4K'].includes(p.geminiImageSize)) preset.geminiImageSize = p.geminiImageSize;
   if (p.openaiImageQuality) preset.openaiImageQuality = p.openaiImageQuality;
   if (p.openaiImageBackground) preset.openaiImageBackground = p.openaiImageBackground;
   if (typeof p.customInstructions === 'string' && p.customInstructions.trim()) {

@@ -415,3 +415,11 @@ after any visible toast has been dismissed.
 (Resolved 2026-07: inert `animate-in` utilities now backed by
 `tw-animate-css`; ad-hoc red confirms migrated to `useConfirmAction`;
 toast tones split neutral/error.)
+
+### Nano Banana 3 controls
+
+Nano Banana 3 is first in the Gemini group. Size reuses the toolbar dropdown pattern with 1K, 2K and 4K choices and 2, 2 and 3 credit labels. Background reuses the existing Auto, Opaque and Transparent control. All controls use portaled Tip overlays and viewport-clamped panels. OpenAI Quality and saved presets retain their existing behavior. The application default remains openai-2.5.
+
+Auto requests use GenerateContent imageConfig.imageSize. Explicit Opaque and Transparent use Interactions v1beta response_format.background, request PNG and never fall back. Auto requests fall back to 2.1 then Pro, with supported aspect ratios rechecked for each candidate. Pro supports the selected size. No thinking override is sent.
+
+OpenRouter POST /api/v1/images uses resolution and aspect_ratio for NB3. Its catalog advertises resolution, aspect_ratio, n and input_references, but not background or output_format. Paid and BYOK OpenRouter explicit Transparent and Opaque requests are refused before reservation or provider generation. Use your own Gemini key for those choices. Auto remains available with credits. Live staging smoke is skipped because staging has no Gemini server credential.

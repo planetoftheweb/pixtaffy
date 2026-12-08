@@ -57,3 +57,11 @@ test("retired models resolve to Sunburst pricing and current OR fulfillment", ()
   assert.equal(getPaidModelPrice("openai-2.5")?.openRouterModelId, "openai/gpt-image-2.5-sunburst");
   assert.equal(getPaidModelPrice("openai-flare")?.openRouterModelId, "openai/gpt-image-2.5-flare");
 });
+
+test("Nano Banana 3 size bands are server authoritative", () => {
+  for (const model of ['gemini-nano-banana-3', 'openrouter:google/gemini-nano-banana-3']) {
+    for (const [imageSize, credits] of [['1K', 2000], ['2K', 2000], ['4K', 3000], ['2k', 2000]] as const) {
+      assert.equal(getPaidModelPrice(model, { imageSize })?.milliCredits, credits);
+    }
+  }
+});

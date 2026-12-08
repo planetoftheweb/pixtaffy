@@ -41,7 +41,7 @@ export type BrandColorDefinition = ResourceDefinition & Pick<BrandColor, 'colors
 export type VisualStyleDefinition = ResourceDefinition & Pick<VisualStyle, 'description' | 'supportedFormats'>;
 export type GraphicTypeDefinition = ResourceDefinition;
 export type AspectRatioDefinition = Pick<AspectRatioOption, 'label' | 'value' | 'icon'> &
-  Partial<Pick<AspectRatioOption, 'id' | 'name'>>;
+  Partial<Pick<AspectRatioOption, 'id' | 'name' | 'scope'>>;
 
 export type SvgMode = 'static' | 'animated' | 'interactive';
 
@@ -436,6 +436,7 @@ export interface ToolbarPreset {
   svgMode?: SvgMode;
   selectedModel?: string;
   /** xhigh and max apply only to GPT Image 2.6 models. */
+  geminiImageSize?: '1K' | '2K' | '4K';
   openaiImageQuality?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto';
   /**
    * OpenAI GPT Image background: 'auto' | 'opaque' | 'transparent'.
@@ -460,6 +461,7 @@ export interface UserSettings {
    * OpenAI GPT Image quality setting: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto'.
    * Extra high and max quality apply only to GPT Image 2.6. Consumed by GPT Image 2.5 / 2.6 and gpt-image-1-mini; gpt-image-1.5 ignores it.
    */
+  geminiImageSize?: '1K' | '2K' | '4K';
   openaiImageQuality?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'auto';
   /**
    * OpenAI GPT Image background: 'auto' | 'opaque' | 'transparent'.

@@ -1,3 +1,4 @@
+import { supportsGeminiTransparentBackground, normalizeGeminiImageSize } from '../utils/geminiImageCapabilities';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 import { assistRequestKeys } from './assistRequestKey';
 import { AI_ASSIST_TIMEOUT_MS, withAiAssistGuard } from './aiAssistGuard';
@@ -78,9 +79,11 @@ export const SITE_FUNDED_MODEL_MILLICREDITS: Record<string, number> = {
   'openrouter:openai/gpt-image-2.6-flare': 2_000,
   'openrouter:openai/gpt-image-2.5-sunburst': 2_000,
   'openrouter:openai/gpt-image-2.5-flare': 2_000,
+  'openrouter:google/gemini-nano-banana-3': 2_000,
   'openrouter:google/gemini-nano-banana-2.1': 2_000,
   'openrouter:google/gemini-3.1-flash-image': 2_000,
   gemini: 2_000,
+  'gemini-nano-banana-3': 2_000,
   'gemini-nano-banana-2.1': 2_000,
   'gemini-3.1-flash-image-preview': 2_000,
   'gemini-3.1-flash-lite-image': 2_000,
@@ -90,6 +93,10 @@ export const SITE_FUNDED_MODEL_MILLICREDITS: Record<string, number> = {
   'openai-flare': 2_000,
   'openai-2': 2_000,
 };
+
+export const getSiteFundedMillicredits = (modelId: string, imageSize?: unknown): number | undefined =>
+  supportsGeminiTransparentBackground(modelId) && normalizeGeminiImageSize(imageSize) === '4K'
+    ? 3_000 : SITE_FUNDED_MODEL_MILLICREDITS[normalizeLegacyModelId(modelId)];
 
 export const makeRequestId = (prefix: string): string =>
   `${prefix}-${typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
@@ -138,6 +145,7 @@ export const billingService = {
     modelId: string;
     prompt: string;
     aspectRatio: string;
+    imageSize?: '1K' | '2K' | '4K';
     background?: 'auto' | 'opaque' | 'transparent';
     idempotencyKey: string;
     batchReservationId?: string | null;
@@ -157,6 +165,7 @@ export const billingService = {
     modelId: string;
     prompt: string;
     aspectRatio: string;
+    imageSize?: '1K' | '2K' | '4K';
     background?: 'auto' | 'opaque' | 'transparent';
   }): Promise<GeneratedImage & { modelId: string; milliCreditsCharged: number; balanceMilliCredits: number }> => {
     if (!auth.currentUser?.isAnonymous) {
@@ -184,7 +193,8 @@ export const billingService = {
   },
 
   reserveImageBatch: async (input: {
-    models: Array<{ modelId: string; count: number }>;
+    imageSize?: '1K' | '2K' | '4K';
+    models: Array<{ modelId: string; count: number; imageSize?: '1K' | '2K' | '4K'; background?: 'auto' | 'opaque' | 'transparent' }>;
     idempotencyKey: string;
   }): Promise<{
     reservationId: string | null;

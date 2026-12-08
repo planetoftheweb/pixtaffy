@@ -195,7 +195,7 @@ test('feature demos use six distinct optimized images on both public surfaces', 
 });
 
 test('pricing cards derive estimates from credit bands and use unique artwork', () => {
-  assert.match(pricingSource, /Object\.values\(SITE_FUNDED_MODEL_MILLICREDITS\)/);
+  assert.match(pricingSource, /Object\.keys\(SITE_FUNDED_MODEL_MILLICREDITS\)/);
   assert.match(pricingSource, /standard:\s*Math\.floor\(credits \/ standardCreditCost\)/);
   assert.match(pricingSource, /pro:\s*Math\.floor\(credits \/ proCreditCost\)/);
   assert.match(pricingSource, /premium:\s*Math\.floor\(credits \/ premiumCreditCost\)/);
@@ -243,13 +243,13 @@ test('default resources include the PixTaffy palette, character style, and scene
 
 test('model costs stay compact in the menu and detailed in the rollover', () => {
   assert.doesNotMatch(controlPanelSource, /cr or BYOK/);
-  assert.match(controlPanelSource, /aria-label=\{`\$\{SITE_FUNDED_MODEL_MILLICREDITS\[model\.id\] \/ 1_000\} PixTaffy credits`\}/);
+  assert.match(controlPanelSource, /aria-label=\{`\$\{\(getSiteFundedMillicredits\(model\.id, geminiImageSize\) \?\? 0\) \/ 1_000\} PixTaffy credits`\}/);
   assert.match(controlPanelSource, /PixTaffy billing\. Free with your own key\./);
   assert.match(controlPanelSource, /modelTip\.creditCost === 1 \? 'credit' : 'credits'/);
   assert.match(controlPanelSource, /Number = PixTaffy credit cost; your own key is free\. No number = own key required\./);
   assert.match(controlPanelSource, /min-h-11 w-full items-center/);
   assert.match(controlPanelSource, /onFocus=\{\(e\) => \{/);
-  assert.match(controlPanelSource, /\{SITE_FUNDED_MODEL_MILLICREDITS\[model\.id\] && \(/);
+  assert.match(controlPanelSource, /\{getSiteFundedMillicredits\(model\.id, geminiImageSize\) && \(/);
 });
 
 test('non-clickable feature cards do not imitate links with hover movement', () => {
@@ -313,7 +313,7 @@ test('OpenAI background control covers GPT Image 2 and 2.5 family', () => {
   assert.match(helper, /openai-flare/);
   assert.doesNotMatch(helper, /openai-mini'\)\s*\|\|/);
 
-  assert.match(controlPanel, /supportsOpenAIBackground\(selectedModel\)/);
+  assert.match(controlPanel, /supportsBackgroundControl\(selectedModel\)/);
   assert.match(controlPanel, /subLabel="Background"/);
   assert.match(openaiService, /applyOpenAIBackgroundParams/);
   assert.match(openaiService, /body\.background = background/);
@@ -341,7 +341,7 @@ test('GPT Image 2.5 provider resolution and model snap-back guards stay wired', 
   // provider key exists.
   assert.match(
     appSource,
-    /SITE_FUNDED_MODEL_MILLICREDITS\[selectedModel\] && hasUsableCredits\)\s*return/
+    /getSiteFundedMillicredits\(selectedModel, geminiImageSize\) && hasUsableCredits\)\s*return/
   );
 
   // Refine sync must prefer keeping selectedModel over SUPPORTED_MODELS[0]
@@ -543,4 +543,10 @@ test('guest warning has an accessible dismiss target and member errors use a sep
   assert.match(appSource, /welcomeMode \|\| startupIdentityPending\) return/);
   assert.match(authServiceSource, /if \(user && !user.isAnonymous\) onMemberError\?\.\(error\);\s*else onError\?\.\(error\);/);
   assert.equal((appSource.match(/if \(!startupMemberRef.current && !startupUserRef.current && !hasMemberHint && !sessionEstablished\)/g) || []).length, 2);
+});
+
+test('Nano Banana 3 release preserves the default and exposes controls', () => {
+  const app = readFileSync(new URL('../App.tsx', import.meta.url), 'utf8');
+  assert.match(app, /const DEFAULT_MODEL_ID = 'openai-2.5'/);
+  assert.match(app, /onGeminiImageSizeChange=\{handleGeminiImageSizeChange\}/);
 });

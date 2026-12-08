@@ -1,3 +1,4 @@
+import { normalizeGeminiImageSize, supportsGeminiImageSize, generateTransparentGeminiImage } from '../utils/geminiImageCapabilities';
 import { GoogleGenAI, Type } from "@google/genai";
 import { GenerationConfig, GeneratedImage, BrandColorDefinition, VisualStyleDefinition, GraphicTypeDefinition, BrandGuidelinesAnalysis, PromptImageStyleInfluenceMode } from "../types";
 import { getSafeAspectRatioForModel, normalizeAspectRatio } from "./aspectRatioService";
@@ -14,6 +15,7 @@ import {
   stringifyGeminiCallError,
 } from "./geminiTextModelService";
 
+const NANO_BANANA_3_MODEL = 'gemini-nano-banana-3';
 const NANO_BANANA_PRO_MODEL = 'gemini-3-pro-image';
 const NANO_BANANA_2_UI_MODEL = 'gemini-3.1-flash-image-preview';
 const NANO_BANANA_2_1_MODEL = 'gemini-nano-banana-2.1';
@@ -43,6 +45,8 @@ export interface ImageCorrectionPlan {
 }
 
 export interface RefineGraphicOptions {
+  imageSize?: '1K' | '2K' | '4K';
+  background?: 'auto' | 'opaque' | 'transparent';
   forceAspectOnlyEdit?: boolean;
   forceFillCanvas?: boolean;
 }
@@ -52,7 +56,7 @@ const getAiClient = (customKey?: string) => {
   // BYOK Enforcement: Only accept customKey.
   const key = (customKey || '').trim();
   if (!key) throw new Error("API Key Required. Please log in and add your Google Gemini API Key in Settings.");
-  return new GoogleGenAI({ apiKey: key });
+  return new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1beta' } });
 }
 
 // Merges the user's Settings > System Prompt into a generateContent config via
@@ -69,7 +73,8 @@ const withSystemInstruction = <T extends Record<string, any>>(
   return { ...(baseConfig || {} as T), systemInstruction: trimmed };
 };
 
-const getGeminiImageModelCandidates = (selectedModel?: string): readonly string[] => {
+const getGeminiImageModelCandidates = (selectedModel?: string, background?: string): readonly string[] => {
+  if (selectedModel === NANO_BANANA_3_MODEL) return (background === 'transparent' || background === 'opaque') ? [NANO_BANANA_3_MODEL] : [NANO_BANANA_3_MODEL, NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
   if (selectedModel === NANO_BANANA_2_LITE_MODEL)
     return [NANO_BANANA_2_LITE_MODEL, NANO_BANANA_PRO_MODEL];
   if (selectedModel === NANO_BANANA_2_1_MODEL) return [NANO_BANANA_2_1_MODEL, NANO_BANANA_PRO_MODEL];
@@ -79,6 +84,7 @@ const getGeminiImageModelCandidates = (selectedModel?: string): readonly string[
 };
 
 const getUiModelIdForGeminiImageModel = (generationModel: string): string => {
+  if (generationModel === NANO_BANANA_3_MODEL) return NANO_BANANA_3_MODEL;
   if (generationModel === NANO_BANANA_2_LITE_MODEL) return NANO_BANANA_2_LITE_MODEL;
   if (generationModel === NANO_BANANA_2_1_MODEL) return NANO_BANANA_2_1_MODEL;
   if (generationModel === NANO_BANANA_2_MODEL || generationModel === NANO_BANANA_2_UI_MODEL) return NANO_BANANA_2_UI_MODEL;
@@ -89,6 +95,15 @@ const withActualGeminiModel = (image: GeneratedImage, generationModel: string): 
   ...image,
   modelId: getUiModelIdForGeminiImageModel(generationModel),
 });
+
+const generateImageContent = async (ai: any, options: RefineGraphicOptions | undefined, request: any) => {
+  if (request.model === NANO_BANANA_3_MODEL && (options?.background === 'transparent' || options?.background === 'opaque')) {
+    return generateTransparentGeminiImage(ai, { model: request.model, parts: request.contents.parts,
+      aspectRatio: request.config.imageConfig.aspectRatio, imageSize: options.imageSize, background: options.background,
+      systemPrompt: request.config.systemInstruction });
+  }
+  return ai.models.generateContent(request);
+};
 
 /**
  * Constructs the engineered prompt based on selected presets and dynamic context
@@ -118,18 +133,20 @@ export const generateGraphic = async (
   context: GenerationContext,
   customApiKey?: string,
   systemPrompt?: string,
-  selectedModel: string = 'gemini'
+  selectedModel: string = 'gemini',
+  options: RefineGraphicOptions = {}
 ): Promise<GeneratedImage> => {
   const ai = getAiClient(customApiKey);
   const fullPrompt = constructFullPrompt(config, context);
   const safeAspectRatio = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, []);
-  const generationModels = getGeminiImageModelCandidates(selectedModel);
+  const generationModels = getGeminiImageModelCandidates(selectedModel, options?.background);
   let lastError: unknown;
 
   for (let mi = 0; mi < generationModels.length; mi++) {
     const generationModel = generationModels[mi];
+    const candidateAspectRatio = getSafeAspectRatioForModel(getUiModelIdForGeminiImageModel(generationModel), config.aspectRatio, []);
     try {
-      const response = await ai.models.generateContent({
+      const response = await generateImageContent(ai, options, {
         model: generationModel,
         contents: {
           parts: [{ text: fullPrompt }],
@@ -137,7 +154,8 @@ export const generateGraphic = async (
         config: withSystemInstruction({
           responseModalities: ['TEXT', 'IMAGE'],
           imageConfig: {
-            aspectRatio: safeAspectRatio,
+            aspectRatio: candidateAspectRatio,
+            ...(supportsGeminiImageSize(generationModel) ? { imageSize: normalizeGeminiImageSize(options?.imageSize) } : {}),
           }
         }, systemPrompt),
       });
@@ -168,7 +186,7 @@ export const generateGraphic = async (
   throw new Error(formatted || "Failed to generate image. Please try again.");
 };
 
-interface StyleReferenceGenerationOptions {
+interface StyleReferenceGenerationOptions extends RefineGraphicOptions {
   influenceMode?: PromptImageStyleInfluenceMode;
   imageStyleDescription?: string;
 }
@@ -192,7 +210,7 @@ export const generateGraphicWithStyleReference = async (
   const styleDesc = style ? style.description : 'consistent illustrated style';
   const typeName = type ? type.name : 'infographic';
   const safeAspectRatio = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, []);
-  const generationModels = getGeminiImageModelCandidates(selectedModel);
+  const generationModels = getGeminiImageModelCandidates(selectedModel, options?.background);
   const imageStyleDescription = options.imageStyleDescription?.trim();
   const styleReferenceInstruction =
     options.influenceMode === 'menus'
@@ -225,8 +243,9 @@ export const generateGraphicWithStyleReference = async (
 
   for (let mi = 0; mi < generationModels.length; mi++) {
     const generationModel = generationModels[mi];
+    const candidateAspectRatio = getSafeAspectRatioForModel(getUiModelIdForGeminiImageModel(generationModel), config.aspectRatio, []);
     try {
-      const response = await ai.models.generateContent({
+      const response = await generateImageContent(ai, options, {
         model: generationModel,
         contents: {
           parts: [
@@ -242,7 +261,8 @@ export const generateGraphicWithStyleReference = async (
         config: withSystemInstruction({
           responseModalities: ['TEXT', 'IMAGE'],
           imageConfig: {
-            aspectRatio: safeAspectRatio,
+            aspectRatio: candidateAspectRatio,
+            ...(supportsGeminiImageSize(generationModel) ? { imageSize: normalizeGeminiImageSize(options?.imageSize) } : {}),
           }
         }, systemPrompt)
       });
@@ -284,7 +304,7 @@ export const refineGraphic = async (
   const colorScheme = context.brandColors.find(c => c.id === config.colorSchemeId);
   const style = context.visualStyles.find(s => s.id === config.visualStyleId);
   const safeAspectRatio = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, []);
-  const generationModels = getGeminiImageModelCandidates(selectedModel);
+  const generationModels = getGeminiImageModelCandidates(selectedModel, options?.background);
   
   const colors = colorScheme ? colorScheme.colors.join(', ') : '';
   const styleDesc = style ? style.description : '';
@@ -348,8 +368,9 @@ export const refineGraphic = async (
 
   for (let mi = 0; mi < generationModels.length; mi++) {
     const generationModel = generationModels[mi];
+    const candidateAspectRatio = getSafeAspectRatioForModel(getUiModelIdForGeminiImageModel(generationModel), config.aspectRatio, []);
     try {
-      const response = await ai.models.generateContent({
+      const response = await generateImageContent(ai, options, {
         model: generationModel,
         contents: {
           parts: [
@@ -367,7 +388,8 @@ export const refineGraphic = async (
         config: withSystemInstruction({
           responseModalities: ['TEXT', 'IMAGE'],
           imageConfig: {
-            aspectRatio: safeAspectRatio,
+            aspectRatio: candidateAspectRatio,
+            ...(supportsGeminiImageSize(generationModel) ? { imageSize: normalizeGeminiImageSize(options?.imageSize) } : {}),
           }
         }, systemPrompt),
       });
