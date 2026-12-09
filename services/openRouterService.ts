@@ -1,3 +1,5 @@
+import { appendBrandLock, referenceCapacity } from './brandLockService';
+import type { BrandLockPayload } from '../types';
 import { normalizeGeminiImageSize } from '../utils/geminiImageCapabilities';
 import { normalizeLegacyOpenRouterSlug } from '../utils/legacyModelNormalizer';
 import { GenerationConfig, GeneratedImage } from '../types';
@@ -57,6 +59,7 @@ export const listOpenRouterImageModels = async (): Promise<OpenRouterImageModel[
 };
 
 interface OpenRouterGenerateOptions {
+  brandLock?: BrandLockPayload;
   modelSlug: string;
   imageSize?: '1K' | '2K' | '4K';
   background?: 'auto' | 'opaque' | 'transparent';
@@ -71,6 +74,9 @@ export const generateOpenRouterImage = async (
 ): Promise<GeneratedImage> => {
   options = { ...options, modelSlug: normalizeLegacyOpenRouterSlug(options.modelSlug) };
   const isNB3 = options.modelSlug === 'google/gemini-nano-banana-3';
+  if (options.brandLock && !isNB3) throw new Error('Brand Lock requires Nano Banana 3.');
+  referenceCapacity(options.brandLock?.references.length || 0);
+  prompt = appendBrandLock(prompt, options.brandLock);
   if (isNB3 && options.background && options.background !== 'auto') throw new Error('Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   if (!apiKey?.trim()) {
     throw new Error(`OpenRouter API key is required for ${options.modelSlug}`);
@@ -83,6 +89,7 @@ export const generateOpenRouterImage = async (
   const base: Record<string, unknown> = {
     model: normalizeLegacyOpenRouterSlug(options.modelSlug).replace(/^(google\/gemini-[a-z0-9.-]*-image)-preview$/i, '$1'),
     prompt: fullPrompt,
+    ...(options.brandLock?.references.length ? { input_references: options.brandLock.references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`) } : {}),
     ...(isNB3 ? { response_format: 'b64_json' } : { output_format: 'png' })
   };
 

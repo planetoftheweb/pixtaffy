@@ -13,3 +13,11 @@
 - Direct upscale output dimensions follow the documented scale factors, rather than assuming every requested 4K output has a 4096-pixel edge. Small inputs can return a smaller artifact; price estimates show the requested tier's ceiling. Upscale still appends a new undoable version and downloads that same Storage artifact.
 - A hard mask preserves everything outside its white region, which conflicts with making that region transparent for a cutout. Brush selections therefore explain before spending that cutouts use tap or describe targeting. No brush mask is silently dropped from a cutout request.
 - Brand guidelines have no structured font list in the existing data model. The production font picker derives explicitly labeled fonts (for example, Fonts: Acme Sans, Acme Serif) from the active visual style description and generation art direction, and adds Mona Sans, Inter, Arial and Georgia. No new brand data schema is introduced in F2/F4.
+
+## F3 Brand Lock
+
+- Uploaded references remain session only. Presets store their ids and flags without image bytes; after reload the picker labels a missing upload unavailable and generation refuses it until removed or restored. Durable upload identities need a separate asset lifecycle.
+- The existing folder is also the deck reference source. Adding a folder/deck expands its newest versions atomically; an oversized set is refused visibly rather than truncated.
+- No separate design-doc schema was introduced. Active style structured fonts, explicit Fonts: lines in the active style and active custom instructions are merged. Source generation metadata remains immutable.
+- Mask reference support was verified against https://docs.cloud.google.com/gemini/platform/models/capabilities/mask-edit-images. Its additional-input contract requires an explicitly tagged BASE_IMAGE when references accompany a mask. The existing Gemini wire tags both source and mask, so BYOK supports source plus mask plus twelve references. Credits still refuse all brush masks before spend, following the existing model-specific OpenRouter limitation. No reference is silently dropped.
+- Brand Lock does not apply to native layer splitting, cutouts or upscales. The palette-status rich tip explains this; Edit cutout controls require turning the lock off. Existing funded native-action restrictions and F4 versioning are preserved.

@@ -149,7 +149,7 @@ test('retired selections normalize without changing current models', () => {
 
 test('legacy preset reads and comparisons migrate in memory without changing saved input', () => {
   const helpers = {};
-  vm.runInNewContext(ts.transpileModule(read('utils/toolbarPresetUtils.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: helpers, require: () => normalizer });
+  vm.runInNewContext(ts.transpileModule(read('utils/toolbarPresetUtils.ts'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports: helpers, require: name => name.includes('brandLockService') ? { normalizeBrandLock: () => ({ enabled: false, includePalette: true, includeFonts: true, referenceIds: [] }) } : normalizer });
   for (const [legacy, current] of [['openai-2', 'openai-2.6'], ['openrouter:openai/gpt-image-2', 'openrouter:openai/gpt-image-2.6-sunburst']]) {
     const saved = { id: 'saved', name: 'Saved preset', createdAt: 1, selectedModel: legacy };
     assert.equal(helpers.sanitizeToolbarPreset(saved).selectedModel, current);

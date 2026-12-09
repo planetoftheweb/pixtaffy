@@ -23,6 +23,7 @@ export interface BrandColor extends BaseResource {
 export type StyleFormat = 'raster' | 'vector';
 
 export interface VisualStyle extends BaseResource {
+  fonts?: string[];
   description: string;
   supportedFormats?: StyleFormat[];
 }
@@ -38,7 +39,7 @@ export interface AspectRatioOption extends BaseResource {
 export type ResourceDefinition = Pick<BaseResource, 'id' | 'name' | 'icon'> &
   Partial<Pick<BaseResource, 'scope'>>;
 export type BrandColorDefinition = ResourceDefinition & Pick<BrandColor, 'colors'>;
-export type VisualStyleDefinition = ResourceDefinition & Pick<VisualStyle, 'description' | 'supportedFormats'>;
+export type VisualStyleDefinition = ResourceDefinition & Pick<VisualStyle, 'description' | 'supportedFormats' | 'fonts'>;
 export type GraphicTypeDefinition = ResourceDefinition;
 export type AspectRatioDefinition = Pick<AspectRatioOption, 'label' | 'value' | 'icon'> &
   Partial<Pick<AspectRatioOption, 'id' | 'name' | 'scope'>>;
@@ -290,6 +291,7 @@ export interface Folder {
 }
 
 export interface BrandGuidelinesAnalysis {
+  fonts?: string[];
   brandColors: Omit<BrandColor, 'id' | 'authorId' | 'authorName' | 'scope' | 'votes' | 'voters' | 'createdAt'>[];
   visualStyles: Omit<VisualStyle, 'id' | 'authorId' | 'authorName' | 'scope' | 'votes' | 'voters' | 'createdAt'>[];
   graphicTypes: Omit<GraphicType, 'id' | 'authorId' | 'authorName' | 'scope' | 'votes' | 'voters' | 'createdAt'>[];
@@ -428,7 +430,26 @@ export interface WhatsNewEntry {
  * fields are treated as "leave the current value alone" when applied, so
  * a user can save partial presets (e.g. just a style + palette pair).
  */
+export interface BrandLockReferenceRef {
+  id: string;
+  source: 'generation' | 'upload' | 'folder' | 'deck';
+  generationId?: string;
+  versionId?: string;
+  folderId?: string;
+}
+export interface BrandLockSettings {
+  enabled: boolean;
+  includePalette: boolean;
+  includeFonts: boolean;
+  referenceIds: BrandLockReferenceRef[];
+}
+export interface BrandLockPayload {
+  block: string;
+  references: { base64Data: string; mimeType: string }[];
+}
+
 export interface ToolbarPreset {
+  brandLock?: BrandLockSettings;
   id: string;
   name: string;
   createdAt: number;

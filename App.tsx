@@ -1,3 +1,9 @@
+import { prepareCreativeSource, runCreativeAction } from './services/creativeActionService';
+import { sanitizeEditText } from './services/editActionService';
+import { activeBrand, emptyBrandLock, normalizeBrandLock, prepareBrandLock, resolveBrandReference, isBrandLockModel, appendBrandLock, downscaleBrandReference } from './services/brandLockService';
+import { getVersionOriginalBlob } from './services/batchExportService';
+import type { BrandLockSettings, BrandLockReferenceRef } from './types';
+import type { BrandLockCandidate } from './components/BrandLockControl';
 import type { CreativeResultHandler } from './components/EditPanel';
 import { cacheImageBlob } from './services/imageCache';
 import type { GenerationLayerSet } from './types';
@@ -610,6 +616,32 @@ const App: React.FC = () => {
 
   const [currentGeneration, setCurrentGeneration] = useState<Generation | null>(null);
   const [history, setHistory] = useState<Generation[]>([]);
+  const [brandLock, setBrandLock] = useState<BrandLockSettings>(emptyBrandLock);
+  const [brandUploads, setBrandUploads] = useState<BrandLockCandidate[]>([]);
+  const brandUploadBlobs = useRef(new Map<string, Blob>());
+  const activeBrandData = useMemo(() => activeBrand(config, brandColors, visualStyles), [config, brandColors, visualStyles]);
+  const brandCandidates = useMemo<BrandLockCandidate[]>(() => [...history.flatMap(generation => generation.versions.slice().reverse().map((version, index) => ({
+    ref: { id: `${generation.id}:${version.id}`, source: 'generation' as const, generationId: generation.id, versionId: version.id, ...(generation.folderId ? { folderId: generation.folderId } : {}) },
+    label: `${generation.config.prompt.slice(0, 50) || 'Generation'} · ${version.label}`, imageUrl: version.imageUrl, latestForFolder: index === 0,
+  }))), ...brandUploads], [history, brandUploads]);
+  const resolveBrandBlob = async (ref: BrandLockReferenceRef): Promise<Blob> => {
+    const upload = brandUploadBlobs.current.get(ref.id);
+    if (upload) return upload;
+    const resolved = resolveBrandReference(ref, history);
+    if (!resolved) throw new Error(`Brand reference ${ref.id} is unavailable. Remove it or restore its source.`);
+    return getVersionOriginalBlob(resolved.generation.id, resolved.version);
+  };
+  const uploadBrandReference = async (file: File): Promise<BrandLockCandidate> => {
+    const prepared = await downscaleBrandReference(file);
+    const blob = new Blob([Uint8Array.from(atob(prepared.base64Data), c => c.charCodeAt(0))], { type: prepared.mimeType });
+    const id = `upload-${crypto.randomUUID()}`;
+    brandUploadBlobs.current.set(id, blob);
+    const candidate: BrandLockCandidate = { ref: { id, source: 'upload' }, label: `${file.name} (session only)` };
+    setBrandUploads(prev => [...prev, candidate]);
+    return candidate;
+  };
+  const prepareActiveBrandLock = (source = 0, mask = 0) => prepareBrandLock(brandLock, activeBrandData.colors, activeBrandData.fonts, resolveBrandBlob, source, mask);
+
   // Folder state. `folders` is hydrated from the user doc (or localStorage
   // for guests) on every auth change. New generations land in whichever
   // folder the gallery is currently showing (`galleryViewFolderId`).
@@ -2011,6 +2043,7 @@ const App: React.FC = () => {
     let jobId = '';
     let batchReservationId: string | null = null;
     try {
+      if (brandLock.enabled && !user) throw new Error('Sign in with credits or add your provider key to run Brand Lock.');
       if (!config.prompt.trim()) {
         throw new Error('Enter a prompt before generating.');
       }
@@ -2131,6 +2164,8 @@ const App: React.FC = () => {
         );
       }
 
+      if (brandLock.enabled && modelIdsToRun.some(id => !isBrandLockModel(id))) throw new Error('Brand Lock requires Nano Banana 3 for every selected model.');
+      const runBrandLock = await prepareActiveBrandLock(promptImageStyleReference ? 1 : 0);
       const safeAspectRatioPrimary = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, aspectRatios);
       const safeConfig = safeAspectRatioPrimary === config.aspectRatio ? config : { ...config, aspectRatio: safeAspectRatioPrimary };
       if (safeAspectRatioPrimary !== config.aspectRatio) {
@@ -2314,11 +2349,19 @@ const App: React.FC = () => {
 
           const jobStart = performance.now();
           const geminiImageOptions = getGeminiImageOptions(modelId);
+          if (runBrandLock) Object.assign(geminiImageOptions, { brandLock: runBrandLock });
           let result;
           if (usePixTaffyCredits) {
+            const creditReferences = runBrandLock ? [...runBrandLock.references] : [];
+            if (runBrandLock && activeStyleReference) {
+              const image = activeStyleReference.image;
+              const blob = image.base64Data ? new Blob([Uint8Array.from(atob(image.base64Data), c => c.charCodeAt(0))], { type: image.mimeType }) : await fetch(image.imageUrl).then(response => { if (!response.ok) throw new Error('Style reference unavailable.'); return response.blob(); });
+              creditReferences.unshift(await downscaleBrandReference(blob));
+            }
             result = await billingService.generateWithCredits({
               modelId,
-              prompt: structuredPrompt,
+              prompt: appendBrandLock(structuredPrompt, runBrandLock),
+              ...(creditReferences.length ? { references: creditReferences } : {}),
               aspectRatio: requestConfig.aspectRatio,
               background: supportsBackgroundControl(modelId) ? runOpenAIBackground : undefined,
               imageSize: geminiImageSize,
@@ -2604,8 +2647,19 @@ const App: React.FC = () => {
   const runRefineOn = async (
     targetGeneration: Generation,
     baseVersion: GenerationVersion,
-    refinementText: string
+    refinementText: string,
+    applyBrandLock = false
   ): Promise<Generation> => {
+    if (applyBrandLock && brandLock.enabled) {
+      if (!user) throw new Error('Sign in with credits or a provider key to edit with Brand Lock.');
+      const lock = await prepareActiveBrandLock(1);
+      const prepared = await prepareCreativeSource(await getVersionOriginalBlob(targetGeneration.id, baseVersion));
+      const route = getApiKeyForModel('gemini-nano-banana-3') ? 'key' as const : 'credits' as const;
+      const result = await runCreativeAction({ route, signal: new AbortController().signal, request: { kind: 'edit_object', route, idempotencyKey: makeRequestId('brand-edit'), generationId: targetGeneration.id, versionId: baseVersion.id, source: prepared.source, params: { imageSize: prepared.imageSize, action: 'edit', prompt: appendBrandLock(sanitizeEditText(refinementText), lock, 2000) }, ...(lock?.references.length ? { references: lock.references } : {}) } });
+      if (result === 'cancelled') return targetGeneration;
+      await handleCreativeResult(targetGeneration.id, baseVersion.id, result, { action: 'edit' });
+      return historyRef.current.find(g => g.id === targetGeneration.id) || targetGeneration;
+    }
     const currentGeneration = targetGeneration;
     {
         if (!user) {
@@ -2720,7 +2774,7 @@ const App: React.FC = () => {
 
       setError(null);
       try {
-        await runRefineOn(latest, getCurrentVersion(latest), refinementText);
+        await runRefineOn(latest, getCurrentVersion(latest), refinementText, true);
       } catch (err: any) {
         setError(err.message || 'Failed to refine image.');
       } finally {
@@ -2816,6 +2870,9 @@ const App: React.FC = () => {
           folderId,
           user.preferences.systemPrompt
         );
+        if (brandLock.enabled && !isBrandLockModel(selectedModel)) throw new Error('Brand Lock requires Nano Banana 3.');
+        const rerunBrandLock = await prepareActiveBrandLock();
+        const geminiImageOptions = { ...getGeminiImageOptions(selectedModel), ...(rerunBrandLock ? { brandLock: rerunBrandLock } : {}) };
         const structuredPrompt = buildStructuredPrompt(rerunConfig);
         const runQuality = user.preferences.settings?.openaiImageQuality || 'auto';
         const runBackground = normalizeOpenAIImageBackground(
@@ -3418,6 +3475,7 @@ const App: React.FC = () => {
 
     const tempStyles: VisualStyleDefinition[] = selected.visualStyles.map((s, i) => ({
         ...s,
+        ...(selected.fonts?.length ? { fonts: [...new Set([...(s.fonts || []), ...selected.fonts])] } : {}),
         id: `analyzed-style-${Date.now()}-${i}`,
         authorId: user?.id || 'temp',
         authorName: user?.name || 'You',
@@ -3458,7 +3516,7 @@ const App: React.FC = () => {
                 await resourceService.addCustomItem('brand_colors', { name: item.name, colors: item.colors }, user.id, scope);
             }
             for (const item of selected.visualStyles) {
-                await resourceService.addCustomItem('visual_styles', { name: item.name, description: item.description }, user.id, scope);
+                await resourceService.addCustomItem('visual_styles', { name: item.name, description: item.description, ...(selected.fonts?.length || item.fonts?.length ? { fonts: [...new Set([...(item.fonts || []), ...(selected.fonts || [])])] } : {}) }, user.id, scope);
             }
             for (const item of selected.graphicTypes) {
                 await resourceService.addCustomItem('graphic_types', { name: item.name }, user.id, scope);
@@ -3648,6 +3706,7 @@ const App: React.FC = () => {
     if (!user) throw new Error('Log in to save presets.');
     const instructions = (customInstructions ?? config.customInstructions)?.trim();
     const snapshot: Omit<ToolbarPreset, 'id' | 'name' | 'createdAt'> = {
+      brandLock: normalizeBrandLock(brandLock),
       graphicTypeId: config.graphicTypeId || undefined,
       visualStyleId: config.visualStyleId || undefined,
       colorSchemeId: config.colorSchemeId || undefined,
@@ -3669,6 +3728,7 @@ const App: React.FC = () => {
   };
 
   const handleApplyPreset = (preset: ToolbarPreset) => {
+    setBrandLock(normalizeBrandLock(preset.brandLock));
     preset = { ...preset, selectedModel: preset.selectedModel ? normalizeLegacyModelId(preset.selectedModel) : undefined };
     // Apply only the fields the preset actually carries - leave the rest
     // untouched so partial presets compose with the user's current setup.
@@ -3735,6 +3795,7 @@ const App: React.FC = () => {
   const handleUpdatePreset = async (presetId: string) => {
     if (!user) throw new Error('Log in to update presets.');
     const snapshot: Omit<ToolbarPreset, 'id' | 'name' | 'createdAt'> = {
+      brandLock: normalizeBrandLock(brandLock),
       graphicTypeId: config.graphicTypeId || undefined,
       visualStyleId: config.visualStyleId || undefined,
       colorSchemeId: config.colorSchemeId || undefined,
@@ -3751,6 +3812,7 @@ const App: React.FC = () => {
   };
 
   const buildToolbarPresetSnapshot = useCallback((): ToolbarPresetSnapshot => ({
+    brandLock: normalizeBrandLock(brandLock),
     customInstructions: config.customInstructions?.trim() || undefined,
     graphicTypeId: config.graphicTypeId || undefined,
     visualStyleId: config.visualStyleId || undefined,
@@ -3762,6 +3824,7 @@ const App: React.FC = () => {
     openaiImageQuality: user?.preferences.settings?.openaiImageQuality,
     openaiImageBackground: user?.preferences.settings?.openaiImageBackground,
   }), [
+    brandLock,
     config.customInstructions,
     config.graphicTypeId,
     config.visualStyleId,
@@ -4592,7 +4655,8 @@ const App: React.FC = () => {
       ) : (
         <>
           {/* Toolbar & Controls */}
-          <ControlPanel 
+          <ControlPanel
+            brandLockControl={{ settings: brandLock, onChange: setBrandLock, ...activeBrandData, candidates: brandCandidates, folders, onUpload: uploadBrandReference }}
             config={config} 
             setConfig={setConfig} 
             onGenerate={handleGenerate}
@@ -5023,6 +5087,9 @@ const App: React.FC = () => {
                 lands at the top of the page on load. */}
             {(currentGeneration || hasRunningGenerationJobs || history.length === 0) && (
               <ImageDisplay
+                activeColors={activeBrandData.colors} activeFonts={activeBrandData.fonts}
+                brandLockControl={{ settings: brandLock, onChange: setBrandLock, ...activeBrandData, candidates: brandCandidates, folders, onUpload: uploadBrandReference }}
+                prepareBrandLock={prepareActiveBrandLock}
                 creativeRoute={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null}
                 onCreativeResult={handleCreativeResult}
                 onLayersChange={handleLayersChange}

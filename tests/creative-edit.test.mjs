@@ -1,3 +1,4 @@
+import './brand-lock.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -55,7 +56,7 @@ test('active guideline typography reaches the production Edit panel', () => {
   assert.deepEqual(Array.from(prompts.getBrandGuidelineFonts('Use bright colors and a serif look.')), []);
   assert.deepEqual(Array.from(prompts.getBrandGuidelineFonts('Fonts: <script>, ' + 'x'.repeat(101))), []);
   const display = readFileSync(new URL('../components/ImageDisplay.tsx', import.meta.url), 'utf8');
-  assert.match(display, /fonts=\{getBrandGuidelineFonts\(options.visualStyles.find\(style => style.id === generation.config.visualStyleId\)\?\.description, generation.config.customInstructions\)\}/);
+  assert.match(display, /fonts=\{activeFonts \?\? getBrandGuidelineFonts\(options.visualStyles.find\(style => style.id === generation.config.visualStyleId\)\?\.description, generation.config.customInstructions\)\}/);
   const integration = display.slice(display.indexOf('id="image-edit-panel"'), display.indexOf('</EditPanel>'));
   assert.doesNotMatch(integration, /Refine &amp; Recompose/);
   assert.match(integration, /headerActions=\{<>/);

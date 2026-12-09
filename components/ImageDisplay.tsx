@@ -1,3 +1,7 @@
+import { checkPaletteBlob, type checkPalettePixels } from '../services/brandLockService';
+import { getVersionOriginalBlob } from '../services/batchExportService';
+import type { BrandLockControlProps } from './BrandLockControl';
+import type { BrandLockPayload } from '../types';
 import { EditPanel, type CreativeResultHandler } from './EditPanel';
 import { getBrandGuidelineFonts } from '../services/editActionService';
 import { LayersPanel } from './LayersPanel';
@@ -41,6 +45,11 @@ export interface ImageDisplayComparisonState {
 }
 
 interface ImageDisplayProps {
+  executeCreativeAction?: typeof import('../services/creativeActionService').runCreativeAction;
+  activeColors?: string[];
+  activeFonts?: string[];
+  brandLockControl?: BrandLockControlProps;
+  prepareBrandLock?: (source?: number, mask?: number) => Promise<BrandLockPayload | undefined>;
   creativeRoute?: CreativeActionRoute | null;
   onCreativeResult?: CreativeResultHandler;
   onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet) => void | Promise<void>;
@@ -130,7 +139,8 @@ const DESIGN_RADIUS_EXCEPTION_FIXTURES = [
 ];
 void DESIGN_RADIUS_EXCEPTION_FIXTURES;
 
-export const ImageDisplay: React.FC<ImageDisplayProps> = ({ 
+export const ImageDisplay: React.FC<ImageDisplayProps> = ({
+  activeColors, activeFonts, brandLockControl, prepareBrandLock, executeCreativeAction,
   generation,
   onRefine,
   onRerun,
@@ -399,6 +409,13 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   const [isPreviewMouseIdle, setIsPreviewMouseIdle] = useState(false);
 
   const version = generation ? getCurrentVersion(generation) : null;
+  const [brandPaletteCheck, setBrandPaletteCheck] = useState<ReturnType<typeof checkPalettePixels> | null>(null);
+  useEffect(() => {
+    let active = true; setBrandPaletteCheck(null);
+    if (generation && version && brandLockControl?.settings.enabled && activeColors?.length) void getVersionOriginalBlob(generation.id, version).then(blob => checkPaletteBlob(blob, activeColors)).then(result => { if (active) setBrandPaletteCheck(result); }).catch(() => {});
+    return () => { active = false; };
+  }, [generation?.id, version?.id, brandLockControl?.settings.enabled, activeColors?.join(',')]);
+
   const isSvg = version?.mimeType === 'image/svg+xml';
   const lastRefineModelSyncKeyRef = useRef<string | null>(null);
 
@@ -2388,6 +2405,11 @@ ${version.svgCode}
               makes `items-start` look like a global left align and
               `items-center` create a big gap from the rail. */}
           <div className="min-w-0 w-full max-w-7xl flex flex-col items-center">
+          {brandPaletteCheck && <button type="button" onClick={() => setIsRefinePanelOpen(true)} className="relative min-h-11 min-w-11 rounded-lg px-3 mb-2 text-[12px] font-semibold text-slate-800 dark:text-slate-100 border border-teal-600/50 focus-visible:ring-2 focus-visible:ring-teal-500">
+            {brandPaletteCheck.status === 'on-palette' ? 'On palette' : brandPaletteCheck.status === 'off-palette' ? `Off palette: ${brandPaletteCheck.hex} · nearest ${brandPaletteCheck.nearest}` : 'Choose a palette'}
+            <Tip title="Local palette check" text="Dominant colors are checked on this device without a model call. Open Edit to fix off-palette colors with Nano Banana 3. Brand Lock applies to generation and edits; layers, cutouts and upscales use their own controls without Brand Lock." />
+          </button>}
+
           <div className={`relative ${isSvg || isComparing ? 'w-full' : 'max-w-full max-h-full'}`}>
           <div className="absolute inset-0 bg-brand-red/20 blur-3xl rounded-full opacity-20 pointer-events-none"></div>
           <div className="relative shadow-2xl shadow-slate-300 dark:shadow-black rounded-lg overflow-visible border border-gray-200 dark:border-[#30363d] bg-white dark:bg-[#0d1117]">
@@ -2839,9 +2861,10 @@ ${version.svgCode}
                       style={{ transform: `translate(${refinePanelOffset.x}px, ${refinePanelOffset.y}px)` }}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {generation && version && <EditPanel generation={generation} version={version} route={creativeRoute} onResult={onCreativeResult}
-                        colors={getColors(generation.config.colorSchemeId)}
-                        fonts={getBrandGuidelineFonts(options.visualStyles.find(style => style.id === generation.config.visualStyleId)?.description, generation.config.customInstructions)}
+                      {generation && version && <EditPanel execute={executeCreativeAction} generation={generation} version={version} route={creativeRoute} onResult={onCreativeResult}
+                        colors={activeColors ?? getColors(generation.config.colorSchemeId)}
+                        brandLockControl={brandLockControl} prepareBrandLock={prepareBrandLock}
+                        fonts={activeFonts ?? getBrandGuidelineFonts(options.visualStyles.find(style => style.id === generation.config.visualStyleId)?.description, generation.config.customInstructions)}
                         onClose={() => setIsRefinePanelOpen(false)}
                         headerActions={<>
                           <button

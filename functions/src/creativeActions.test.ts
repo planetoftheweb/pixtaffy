@@ -513,3 +513,30 @@ test('binary grayscale PNG mask is accepted as well as RGB masks', async () => {
   req.params = { imageSize: '1K', prompt: 'cup', mask: { mimeType: 'image/png', base64Data: mask.toString('base64') } };
   await validateCreativePixels(req);
 });
+
+test('Brand Lock tagged masks allow twelve references; extra images and specialized references fail closed', async () => {
+  const base = await input();
+  const request = { ...base, kind: 'edit_object' as const, params: { imageSize: '1K' as const, prompt: 'Brand Lock: #ABCDEF', mask: base.source }, references: Array(12).fill(base.source) };
+  const valid = validateCreativeRequest(request, 'key');
+  const wire = buildNb3Interaction(valid, 1024, 1024);
+  assert.equal(wire.input.filter((part: any) => part.type === 'image').length, 14);
+  assert.equal(wire.input[0].annotations[0].reference_type, 'base_image');
+  assert.equal(wire.input[1].annotations[0].reference_type, 'mask');
+  assert.ok(wire.input.slice(2, 14).every((part: any) => part.annotations === undefined));
+  request.references.push(base.source);
+  assert.throws(() => validateCreativeRequest(request, 'key'), /14 total input/);
+  for (const kind of ['upscale', 'split_layers', 'cutout'] as const) {
+    const params = kind === 'upscale' ? { imageSize: '2K' } : kind === 'split_layers' ? { imageSize: '1K', layerCount: 4 } : { imageSize: '1K', prompt: 'Isolate subject', alignment: 'canvas' };
+    assert.throws(() => validateCreativeRequest({ ...base, kind, params, references: [base.source] }, 'key'), /References are supported for object edits only/);
+  }
+});
+
+test('lock-off object edit golden contract stays identical for credits and BYOK, with no references key', async () => {
+  const base = await input();
+  for (const route of ['key', 'credits'] as const) {
+    const request = { ...base, route, kind: 'edit_object' as const, params: { imageSize: '1K' as const, prompt: 'Recolor to exactly #ABCDEF', hex: '#ABCDEF' } };
+    assert.deepEqual(validateCreativeRequest(request, route), request);
+    assert.equal(Object.prototype.hasOwnProperty.call(validateCreativeRequest(request, route), 'references'), false);
+    assert.deepEqual(buildNb3Interaction(request, 1600, 900), { model: 'gemini-nano-banana-3', input: [{ type: 'image', mime_type: base.source.mimeType, data: base.source.base64Data }, { type: 'text', text: request.params.prompt }], generation_config: { thinking_level: 'medium' }, response_format: { type: 'image', mime_type: 'image/png', image_size: '1K', aspect_ratio: '16:9' } });
+  }
+});

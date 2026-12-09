@@ -1,4 +1,4 @@
-import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
+import { assertNb3InputImageCount, normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { geminiAssistCost } from "./geminiRates";
 import { enforceRateLimit } from './rateLimit';
@@ -576,6 +576,19 @@ export const generateGuestImage = onCall(
   },
 );
 
+export function validateGenerationReferences(value: unknown, model: string, sourceCount = 0): { base64Data: string; mimeType: string }[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new HttpsError("invalid-argument", "Invalid Brand Lock references.");
+  try { assertNb3InputImageCount(value.length + sourceCount); }
+  catch { throw new HttpsError("invalid-argument", "Nano Banana 3 allows 14 total input images, including the source and mask."); }
+  if (value.length && !['gemini-nano-banana-3', 'openrouter:google/gemini-nano-banana-3'].includes(model)) throw new HttpsError("failed-precondition", "Brand references require Nano Banana 3. OpenAI and other model routes cannot carry these references.");
+  return value.map(part => {
+    if (!part || !['image/png', 'image/jpeg', 'image/webp'].includes(part.mimeType) || typeof part.base64Data !== 'string'
+      || !part.base64Data.length || part.base64Data.length > 7_500_000 || !/^[a-z0-9+/]+={0,2}$/i.test(part.base64Data)) throw new HttpsError("invalid-argument", "References must be PNG, JPEG or WebP base64 bytes, never URLs or paths.");
+    return { base64Data: part.base64Data, mimeType: part.mimeType };
+  });
+}
+
 export const generateWithCredits = onCall(
   { ...baseOptions, secrets: [OPENROUTER_API_KEY] },
   async (request) => {
@@ -588,13 +601,15 @@ export const generateWithCredits = onCall(
     if (supportsGeminiTransparentBackground(modelId) && background !== "auto") {
       throw new HttpsError("failed-precondition", "Explicit Nano Banana 3 backgrounds need your own Gemini key.");
     }
+    const references = validateGenerationReferences(request.data?.references, modelId);
     const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) {
       throw new HttpsError("failed-precondition", "This model is available with BYOK only.");
     }
     const prompt = String(request.data?.prompt ?? "").trim();
     if (!prompt || prompt.length > 50_000) throw new HttpsError("invalid-argument", "A valid prompt is required.");
-    const idempotencyKey = validateIdempotencyKey(request.data?.idempotencyKey);
+    const originalKey = validateIdempotencyKey(request.data?.idempotencyKey);
+    const idempotencyKey = references.length ? createHash("sha256").update(JSON.stringify([originalKey, prompt, references])).digest("hex") : originalKey;
     const batchReservationId = typeof request.data?.batchReservationId === "string"
       ? request.data.batchReservationId
       : null;
@@ -644,6 +659,7 @@ export const generateWithCredits = onCall(
         apiKey: OPENROUTER_API_KEY.value(),
         modelSlug: pricing.openRouterModelId,
         prompt,
+        ...(references.length ? { inputReferences: references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`) } : {}),
         aspectRatio,
         background: supportsOpenAIBackground(modelId) ? background : "auto",
         imageSize,

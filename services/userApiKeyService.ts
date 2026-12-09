@@ -1,3 +1,5 @@
+import { appendBrandLock } from './brandLockService';
+import type { BrandLockPayload } from '../types';
 import { refineSvg as legacyRefineSvg } from './svgService';
 import { generateSvg as legacyGenerateSvg } from './svgService';
 import { generateOpenRouterImage as legacyGenerateOpenRouterImage } from './openRouterService';
@@ -21,6 +23,13 @@ export const deleteUserApiKey = (slot: string) => call<UserApiKeyStatusMap>('del
 export const clearUserApiKeys = (uid?: string) => call<UserApiKeyStatusMap>('clearUserApiKeys', { uid });
 export const listUserOpenRouterModels = () => call<Array<{ slug: string; name: string }>>('generateWithUserKey', { model: 'openrouter', action: 'models' });
 export async function generateWithUserKey(payload: Record<string, unknown>): Promise<GeneratedImage & { svgCode: string }> {
+  const { brandLock, ...rest } = payload;
+  const lock = brandLock as BrandLockPayload | undefined;
+  if (lock) {
+    const options = rest.options as Record<string, unknown> | undefined;
+    const cleanOptions = options ? Object.fromEntries(Object.entries(options).filter(([key]) => key !== 'brandLock')) : undefined;
+    payload = { ...rest, ...(cleanOptions ? { options: cleanOptions } : {}), systemPrompt: appendBrandLock(String(rest.systemPrompt || ''), lock), references: lock.references };
+  }
   const result = await call<GeneratedImage & { svgCode: string }>('generateWithUserKey', payload);
   if (result.svgCode) {
     result.svgCode = sanitizeSvg(result.svgCode);
@@ -35,9 +44,9 @@ const source = async (image: GeneratedImage) => {
 const serverGenerateGraphic: typeof import('./geminiService').generateGraphic = (config, context, _key, systemPrompt, model = 'gemini', options) =>
   generateWithUserKey({ config, context, systemPrompt, model, ...options });
 const serverGenerateGraphicWithStyleReference: typeof import('./geminiService').generateGraphicWithStyleReference = async (image, prompt, config, context, _key, systemPrompt, model = 'gemini', options) =>
-  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'style', options, imageSize: options?.imageSize, background: options?.background });
+  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'style', options, imageSize: options?.imageSize, background: options?.background, ...(options?.brandLock ? { brandLock: options.brandLock } : {}) });
 const serverRefineGraphic: typeof import('./geminiService').refineGraphic = async (image, prompt, config, context, _key, systemPrompt, model = 'gemini', previousAspectRatio, options) =>
-  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'refine', previousAspectRatio, options, imageSize: options?.imageSize, background: options?.background });
+  generateWithUserKey({ image: await source(image), prompt, config, context, systemPrompt, model, action: 'refine', previousAspectRatio, options, imageSize: options?.imageSize, background: options?.background, ...(options?.brandLock ? { brandLock: options.brandLock } : {}) });
 const serverGenerateOpenAIImage: typeof import('./openaiService').generateOpenAIImage = (prompt, config, _key, options = {}) =>
   generateWithUserKey({ prompt, config, ...options, model: options.modelId || 'openai' });
 const serverRefineOpenAIImage: typeof import('./openaiService').refineOpenAIImage = async (image, prompt, config, context, _key, options = {}) =>

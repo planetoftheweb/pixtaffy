@@ -142,6 +142,7 @@ export const billingService = {
   },
 
   generateWithCredits: async (input: {
+    references?: { base64Data: string; mimeType: string }[];
     modelId: string;
     prompt: string;
     aspectRatio: string;
