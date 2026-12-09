@@ -47,9 +47,9 @@ function failure(status: number, providerCode: string) {
   return new Response(JSON.stringify({ error: { status: providerCode, message: `${dummyKey} ${dummyPrompt}`,
     details: [{ reason: providerCode }] } }), { status, headers: { 'Content-Type': 'application/json' } });
 }
-function assertSafe(error: any, logs: unknown[], status: number, code: string, providerCode?: string, provider = 'gemini') {
+function assertSafe(error: any, logs: unknown[], status: number | undefined, code: string, providerCode?: string, provider = 'gemini') {
   assert.equal(error.code, code);
-  assert.deepEqual(error.details, { provider, providerStatus: status, ...(providerCode ? { providerCode } : {}) });
+  assert.deepEqual(error.details, { provider, ...(status === undefined ? {} : { providerStatus: status }), ...(providerCode ? { providerCode } : {}) });
   for (const value of [error.message, JSON.stringify(error.details), JSON.stringify(logs)]) {
     assert.ok(!value.includes(dummyKey), 'No synthetic credential leak');
     assert.ok(!value.includes(dummyPrompt), 'No synthetic prompt leak');
@@ -159,6 +159,39 @@ test('late opaque fallback real SDK propagates remaining timeout to fetch abort 
   assert.equal(mock.calls.length, 2, 'No fallback retry on a retryable provider status');
 });
 
+for (const stage of ['opaque Interactions', 'transparent Interactions', 'opaque fallback']) {
+  test(`${stage} real SDK timeout without HTTP status maps safely to deadline-exceeded`, async t => {
+    const mock = setup(t);
+    let now = 12000;
+    t.mock.method(Date, 'now', () => now);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const fallback = stage === 'opaque fallback';
+    mock.mockFetch(() => {
+      now += 479000;
+      return failure(400, 'INVALID_ARGUMENT');
+    });
+    const sdkFetch = globalThis.fetch;
+    let fetches = 0;
+    t.mock.method(globalThis, 'fetch', async (url: any, init: any) => {
+      fetches++;
+      const request = url instanceof Request ? url : new Request(url, init);
+      if (fallback && request.url.endsWith('/interactions')) return sdkFetch(url, init);
+      const timeout = fallback ? 31000 : 480000;
+      const aborted = new Promise<Response>((_resolve, reject) => {
+        request.signal.addEventListener('abort', () => reject(new DOMException(`${dummyKey} ${dummyPrompt}`, 'AbortError')), { once: true });
+      });
+      t.mock.timers.tick(timeout - 1);
+      assert.equal(request.signal.aborted, false);
+      t.mock.timers.tick(1);
+      assert.equal(request.signal.aborted, true);
+      return aborted;
+    });
+    await assert.rejects(() => mock.run({ background: stage.startsWith('transparent') ? 'transparent' : 'opaque' }),
+      error => assertSafe(error, mock.logs, undefined, 'deadline-exceeded', 'DEADLINE_EXCEEDED'));
+    assert.equal(fetches, fallback ? 2 : 1, 'Timeout never starts another generation or retry');
+  });
+}
+
 test('opaque double 400 reports invalid-argument instead of the previous generic internal', async t => {
   const mock = setup(t);
   mock.mockFetch(() => failure(400, 'INVALID_ARGUMENT'));
@@ -216,12 +249,15 @@ for (const [status, reason, code] of [
   });
 }
 for (const action of ['models', 'generate']) {
-  for (const [status, code] of [[400, 'invalid-argument'], [401, 'failed-precondition'], [403, 'permission-denied'], [429, 'resource-exhausted'], [503, 'unavailable']] as const) {
+  for (const [status, code] of [[400, 'invalid-argument'], [401, 'failed-precondition'], [402, 'resource-exhausted'], [403, 'permission-denied'], [429, 'resource-exhausted'], [503, 'unavailable']] as const) {
     test(`OpenRouter ${action} HTTP ${status} maps safely to ${code}`, async t => {
       const mock = setup(t, 'openrouter');
       mock.mockFetch(() => failure(status, dummyKey));
       await assert.rejects(() => mock.run({ model: 'openrouter:synthetic/image', action, background: 'auto' }),
-        error => assertSafe(error, mock.logs, status, code, undefined, 'openrouter'));
+        (error: any) => {
+          if (status === 402) assert.match(error.message, /OpenRouter balance and billing/);
+          return assertSafe(error, mock.logs, status, code, undefined, 'openrouter');
+        });
     });
   }
 }

@@ -168,6 +168,9 @@ function providerStatusError(provider: 'gemini' | 'openrouter', error: unknown):
   } else if (status === 404 || (status === 400 && providerCode === 'NOT_FOUND')) {
     code = 'failed-precondition';
     message = `${name} could not find the selected model. Check model access or select another model.`;
+  } else if (provider === 'openrouter' && status === 402) {
+    code = 'resource-exhausted';
+    message = 'Your OpenRouter account has insufficient credits. Check your OpenRouter balance and billing.';
   } else if (status === 429 || (status === 400 && providerCode === 'RESOURCE_EXHAUSTED')) {
     code = 'resource-exhausted';
     message = `${name} hit a quota or rate limit. Check your provider balance or try again later.`;
@@ -181,6 +184,13 @@ function providerStatusError(provider: 'gemini' | 'openrouter', error: unknown):
   return new UserKeyProviderError(code, message, { provider, providerStatus: status, ...(providerCode ? { providerCode } : {}) });
 }
 function geminiProviderError(error: unknown): UserKeyProviderError | undefined {
+  // SDK transport timeouts have no HTTP response. Normalize only known timeout types.
+  const value = error as { status?: unknown; name?: string; constructor?: { name?: string } } | null;
+  if (value?.status === undefined && (value?.name === 'AbortError' || value?.name === 'TimeoutError'
+    || value?.name === 'APIConnectionTimeoutError' || value?.constructor?.name === 'APIConnectionTimeoutError')) {
+    return new UserKeyProviderError('deadline-exceeded', 'Google timed out while processing this image. Try again in a moment.',
+      { provider: 'gemini', providerCode: 'DEADLINE_EXCEEDED' });
+  }
   return providerStatusError('gemini', error);
 }
 function openRouterProviderError(error: unknown): UserKeyProviderError | undefined {
