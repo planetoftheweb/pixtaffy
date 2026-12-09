@@ -2980,14 +2980,22 @@ const App: React.FC = () => {
     window.addEventListener('keydown', undo);
     return () => window.removeEventListener('keydown', undo);
   }, [user]);
-  const handleLayersChange = async (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion = false) => {
+  const handleLayersChange = async (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion = false, balanceMilliCredits?: number) => {
     const source = currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : historyRef.current.find(g => g.id === generationId);
     if (!source) throw new Error('The source generation is unavailable.');
+    if (typeof balanceMilliCredits === 'number') {
+      setBillingState(current => current ? { ...current, balanceMilliCredits, balanceCredits: balanceMilliCredits / 1000 } : current);
+      billingService.clearCache();
+    }
     const next = applyLayerSet(source, versionId, layers, crypto.randomUUID(), createVersion);
     const selected = next.versions[next.currentVersionIndex];
     // Cache under the new version before persistence or any Storage upload.
     await Promise.all(layers.layers.map(async layer => {
-      await cacheBlobByKey(layerCacheKey(generationId, selected.id, layer.id), await getLayerBlob(generationId, versionId, layer));
+      try {
+        await cacheBlobByKey(layerCacheKey(generationId, selected.id, layer.id), await getLayerBlob(generationId, versionId, layer));
+      } catch {
+        console.warn('[App] Layers saved on server; local layer cache could not be seeded.');
+      }
     }));
     if (selected.id !== versionId) layerUndoRef.current = { generationId, versionId: selected.id };
     historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g);

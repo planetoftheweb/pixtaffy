@@ -172,7 +172,7 @@ export async function recordSpend(
 }
 
 export async function recordSpendWithRetry(
-  provider: "gemini" | "gemini_image",
+  provider: "openrouter" | "gemini" | "gemini_image",
   costUsd: number,
   modelOrAction: string,
   reservedCostUsd: number,

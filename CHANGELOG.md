@@ -790,3 +790,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - First public version of BranDoIt.
 - Basic Gemini image generation, prompt entry, and initial project scaffold.
+
+Funded Split into layers uses one Nano Banana 3 OpenRouter chat request for 3 to 6 aligned layers at 1K or 2K, at 2 credits per requested layer. Unusable layers refund credits while actual provider spend remains recorded. Native credit cutout, brush masks and backgrounds remain gated. Native credit UPSCALE remains disabled: the synthetic 2K probe returned alpha PNG but billed 262 reasoning tokens, so zero-thinking direct upsampling is unverified. Gemini BYOK retains Interactions for these native operations.

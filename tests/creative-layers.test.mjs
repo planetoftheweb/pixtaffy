@@ -198,3 +198,42 @@ test('layer blob cache survives a Storage block after reload and keys each versi
   await assert.rejects(exports.getLayerBlob('g', 'source', { id: 'layer-0', imageUrl: 'https://synthetic.invalid' }), /Storage/);
   assert.equal(network, 1);
 });
+
+test('funded split uses the credits callable and rich exact-price refund confirmation without a key limitation', async () => {
+  const panel = read('components/LayersPanel.tsx');
+  assert.doesNotMatch(panel, /Splitting into layers needs your own Gemini key|if \(route === 'credits'\) \{ setError/);
+  assert.match(panel, /Credits returned if layers are unusable/);
+  assert.match(panel, /Charged for the requested count/);
+  assert.match(panel, /onChange\(generation.id, version.id, layerSet, true, result.balanceMilliCredits\)/);
+  let calls = 0;
+  const service = load('services/creativeActionService.ts', { 'firebase/functions': { httpsCallable: (_functions, name) => {
+    assert.equal(name, 'creativeActionWithCredits'); return async () => { calls++; return { data: { kind: 'split_layers' } }; };
+  } }, './firebase': { ensureAppCheckToken: async () => {} }, './imageCache': {}, './layerService': layers }, { AbortController });
+  assert.equal((await service.runCreativeAction({ route: 'credits', request: { kind: 'split_layers' }, signal: new AbortController().signal })).kind, 'split_layers');
+  assert.equal(calls, 1);
+});
+
+test('funded layer result persists a new undoable version even when layer fetch or cache seeding fails', async () => {
+  const app = read('App.tsx');
+  const code = app.slice(app.indexOf('  const handleLayersChange ='), app.indexOf('  const handleCreativeResult:'));
+  for (const failure of ['fetch', 'cache', 'none']) {
+    const original = { id: 'g', versions: [{ id: 'v', number: 1, imageData: 'synthetic', imageUrl: 'https://synthetic.invalid/source', mimeType: 'image/png' }], currentVersionIndex: 0 };
+    const before = JSON.stringify(original), exports = {}, currentGenerationRef = { current: original }, historyRef = { current: [original] }, layerUndoRef = { current: null };
+    let persisted, cached = 0, balance = { balanceMilliCredits: 20000, balanceCredits: 20 };
+    vm.runInNewContext(ts.transpileModule(code + '\nexports.deliver = handleLayersChange;', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+      exports, currentGenerationRef, historyRef, layerUndoRef, crypto: webcrypto, user: null, console: { warn: () => {} },
+      setBillingState: update => { balance = update(balance); }, billingService: { clearCache: () => {} },
+      applyLayerSet: layers.applyLayerSet, layerCacheKey: (g, v, l) => `${g}:${v}:${l}`,
+      getLayerBlob: async () => { if (failure === 'fetch') throw Error('offline'); return new Blob(['synthetic']); },
+      cacheBlobByKey: async key => { assert.ok(!key.startsWith('g:v:')); if (failure === 'cache') throw Error('offline cache'); cached++; },
+      setHistory: () => {}, setCurrentGeneration: () => {}, historyService: { updateGeneration: async (_, next) => { persisted = next; } },
+    });
+    await exports.deliver('g', 'v', layerSet(), true, 12000);
+    assert.equal(balance.balanceMilliCredits, 12000); assert.equal(balance.balanceCredits, 12);
+    assert.equal(JSON.stringify(original), before); assert.equal(persisted.versions.length, 2);
+    assert.equal(persisted.versions[1].imageData, 'synthetic'); assert.equal(persisted.versions[1].layers.layers.length, 4);
+    assert.equal(layerUndoRef.current.versionId, persisted.versions[1].id);
+    assert.equal(cached, failure === 'none' ? 4 : 0);
+    assert.deepEqual(plain(layers.undoLayerVersion(persisted, persisted.versions[1].id)), original);
+  }
+});

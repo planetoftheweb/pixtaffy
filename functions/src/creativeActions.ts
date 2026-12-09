@@ -10,7 +10,7 @@ import { enforceRateLimit } from './rateLimit';
 import { ensureStarterGrant, reserveCredits, commitReservation, releaseReservation } from './billing';
 import { creativePrice } from './pricing';
 import { removeCreativeClaim, readCreativeDelivery, writeCreativeDelivery } from './paidDelivery';
-import { generateOpenRouterImageCore, OPENROUTER_NB3_CAPABILITIES } from './openRouterProvider';
+import { generateOpenRouterImageCore, generateOpenRouterLayersCore } from './openRouterProvider';
 import { assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio } from './geminiImageCapabilities';
 
 export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale';
@@ -29,10 +29,9 @@ export interface CreativeActionResult {
   milliCreditsCharged?: number; balanceMilliCredits?: number; providerImageCount: number;
 }
 export const CREATIVE_CLAIM_LEASE_MS = 600_000;
-export const CREDIT_LAYERS_LIMITATION = 'Splitting into layers needs your own Gemini key in Settings';
 export const CREATIVE_HTTP_OPTIONS = { apiVersion: 'v1beta', timeout: 480000, headers: { 'Api-Revision': '2026-05-20' } };
 const OPENROUTER_API_KEY = defineSecret('OPENROUTER_API_KEY');
-const retryError = () => new HttpsError('unavailable', 'Google did not return valid registered PNG layers. Your credits were returned. Try again.');
+const retryError = () => new HttpsError('unavailable', 'The provider did not return valid registered PNG layers. Your credits were returned. Try again.');
 
 export function validateCreativeRequest(data: any, route: CreativeActionRoute): CreativeActionRequest {
   if (!data || !['split_layers', 'edit_object', 'cutout', 'upscale'].includes(data.kind) || data.route !== route) throw new HttpsError('invalid-argument', 'Unsupported creative action.');
@@ -133,6 +132,41 @@ export async function parseLayerOutputs(response: any): Promise<Array<{ bytes: B
   return layers;
 }
 
+export function buildFundedLayersPrompt(request: CreativeActionRequest): string {
+  return `Decompose this image into exactly ${request.params.layerCount} separate full-canvas registered layers. Return each layer as its own PNG image in this one response, not a contact sheet. Keep every element at its EXACT original coordinates and scale. Do not re-center, enlarge or crop. Layer 0, named Background: clean fully inpainted background with all foreground and text removed. Separate the main subjects or graphic blocks into the middle layers, and put title lettering and text in the last layer. Each foreground layer must be transparent outside its elements. Stack in bottom-to-top order to reconstruct the original image. Maintain the source canvas dimensions and aspect ratio.`;
+}
+
+export async function normalizeOpenRouterLayers(images: unknown, count: number, width: number, height: number) {
+  if (!Array.isArray(images) || count < 3 || count > 6 || images.length !== count) throw retryError();
+  const layers = [];
+  let total = 0;
+  for (const [index, url] of images.entries()) {
+    if (typeof url !== 'string' || url.length > 40_000_000) throw retryError();
+    const match = /^data:image\/(png|jpeg|webp);base64,([a-z0-9+/]+={0,2})$/i.exec(url);
+    if (!match || match[2].length % 4 !== 0) throw retryError();
+    const bytes = Buffer.from(match[2], 'base64');
+    total += bytes.length;
+    if (total > 90_000_000 || bytes.toString('base64') !== match[2]) throw retryError();
+    try {
+      const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
+      const meta = await image.metadata();
+      if (meta.format !== match[1].toLowerCase() || meta.pages && meta.pages !== 1
+        || meta.width !== width || meta.height !== height) throw retryError();
+      // Inspect native alpha before adding an opaque alpha channel to the background.
+      const { data, info } = await image.clone().toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      if (index > 0) {
+        if (!meta.hasAlpha) throw retryError();
+        let min = 255, max = 0;
+        for (let i = 3; i < data.length; i += 4) { min = Math.min(min, data[i]); max = Math.max(max, data[i]); }
+        if (min !== 0 || max === 0) throw retryError();
+      }
+      layers.push({ bytes: await sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer(),
+        width: info.width, height: info.height, hasAlpha: true });
+    } catch { throw retryError(); }
+  }
+  return layers;
+}
+
 export async function validateCreativePixels(input: CreativeActionRequest) {
   try {
     const source = sharp(Buffer.from(input.source.base64Data, 'base64'), { limitInputPixels: 40_000_000 }).rotate();
@@ -208,9 +242,9 @@ export function safeCreativeError(error: unknown): HttpsError {
 // Usage field names follow Interactions usage and GenerateContent usageMetadata.
 export function creativeUsageCost(response: any, imageCount: number, size: '1K' | '2K' | '4K', kind: CreativeActionKind = 'split_layers'): number {
   const usage = response.usageMetadata || response.usage || {};
-  const input = Number(usage.promptTokenCount ?? usage.total_input_tokens ?? 0);
-  const thinking = kind === 'upscale' ? 0 : Number(usage.thoughtsTokenCount ?? usage.total_thought_tokens ?? 0);
-  const text = Number(usage.candidatesTokenCount ?? usage.total_output_tokens ?? 0);
+  const input = Number(usage.promptTokenCount ?? usage.total_input_tokens ?? usage.prompt_tokens ?? 0);
+  const thinking = kind === 'upscale' ? 0 : Number(usage.thoughtsTokenCount ?? usage.total_thought_tokens ?? usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens ?? 0);
+  const text = Number(usage.candidatesTokenCount ?? usage.total_output_tokens ?? Math.max(0, Number(usage.completion_tokens || 0) - thinking));
   return imageCount * (size === '1K' ? 0.0336 : size === '2K' ? 0.0504 : 0.113) + (input * 1.5 + (thinking + text) * 7.5) / 1_000_000;
 }
 
@@ -218,6 +252,7 @@ export function creativeUsageCost(response: any, imageCount: number, size: '1K' 
 export const creativeDependencies = {
   openRouterKey: () => OPENROUTER_API_KEY.value(),
   generateCredit: generateOpenRouterImageCore,
+  generateCreditLayers: generateOpenRouterLayersCore,
   enabled, resolveUserApiKey, requireAuth, enforceRateLimit, assertModelEnabled, ensureStarterGrant,
   reserveCredits, commitReservation, releaseReservation, reserveSpendCapacity, releaseSpendCapacity, recordSpendWithRetry,
   read: readCreativeDelivery, write: writeCreativeDelivery,
@@ -245,15 +280,14 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     if (delivery.fingerprint !== fingerprint) throw new HttpsError('already-exists', 'This request id was used for different settings.');
     if (!delivery.result) throw new HttpsError('unavailable', 'This layer request is still running. Retry with the same request id.');
     if (delivery.reservationId || delivery.hold) {
+      if (!await deps.recordSpendWithRetry(delivery.provider || 'gemini_image', delivery.cost, NANO_BANANA_3_MODEL, delivery.ceiling, delivery.hold)) throw safeCreativeError(null);
       await deps.commitReservation({ uid, reservationId: delivery.reservationId, provider: delivery.provider || 'gemini_image', actualCostUsd: delivery.cost });
-      await deps.recordSpendWithRetry(delivery.provider || 'gemini_image', delivery.cost, NANO_BANANA_3_MODEL, delivery.ceiling, delivery.hold);
     }
     return delivery.result as CreativeActionResult;
   };
-  // The Images endpoint catalog allows one image, with no registered RGBA layer contract.
-  // Reject before acquiring a claim or touching the ledger or system spend.
-  if (route === 'credits' && (input.kind !== 'edit_object' || input.params.mask)) throw new HttpsError('failed-precondition', input.kind === 'split_layers' && !OPENROUTER_NB3_CAPABILITIES.splitLayers ? CREDIT_LAYERS_LIMITATION
-    : input.params.mask ? 'Brush masks need your own Gemini key in Settings.' : 'Cutouts and upscales need your own Gemini key in Settings.');
+  // Unverified native operations remain gated before claims or billing.
+  if (route === 'credits' && (!['edit_object', 'split_layers'].includes(input.kind) || input.params.mask)) throw new HttpsError('failed-precondition',
+    input.params.mask ? 'Brush masks need your own Gemini key in Settings.' : 'Cutouts and upscales need your own Gemini key in Settings.');
   const source = await validateCreativePixels(input);
   let cached = await deps.read(uid, input.idempotencyKey);
   if (cached?.result) return settle(cached);
@@ -274,15 +308,21 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
   }
   cached = await deps.read(uid, input.idempotencyKey);
   if (cached?.attemptId !== attemptId) return settle(cached || {});
-  let durable = false, reconciled = false;
+  let durable = false, reconciled = false, checkpointed = false;
+  let billedCost: number | undefined;
   const provider = route === 'credits' ? 'openrouter' : 'gemini_image';
   const price = creativePrice(input.kind, input.params);
   let reservationId: string | null = null, hold: string | undefined, balanceMilliCredits: number | undefined;
   try {
     // Reconcile any checkpoint from an expired funded attempt before proceeding.
-    // Both ledger release and spend hold release are idempotent by their ids.
+    // Ledger refunds and spend settlement or release are idempotent by their ids.
     if (cached.reservationId) await deps.releaseReservation({ uid, reservationId: cached.reservationId, reason: 'creative_claim_expired' });
-    if (cached.hold) await deps.releaseSpendCapacity(cached.provider || 'gemini_image', cached.ceiling, cached.hold);
+    if (cached.hold) {
+      if (typeof cached.cost === 'number') {
+        if (!await deps.recordSpendWithRetry(cached.provider || 'openrouter', cached.cost, NANO_BANANA_3_MODEL, cached.ceiling, cached.hold)) throw safeCreativeError(null);
+      }
+      else await deps.releaseSpendCapacity(cached.provider || 'gemini_image', cached.ceiling, cached.hold);
+    }
     reconciled = true;
     if (route === 'credits') {
       await deps.ensureStarterGrant(uid, request.auth?.token.email_verified === true);
@@ -290,21 +330,43 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
       reservationId = reservation.reservationId;
       balanceMilliCredits = reservation.balanceMilliCredits;
       hold = `${new Date(deps.now()).toISOString().slice(0, 10)}-${attemptId}`;
-      await deps.write(uid, input.idempotencyKey, { ...claim, reservationId, hold, ceiling: price.costCeilingUsd, provider }, cached.storageGeneration);
+      await deps.write(uid, input.idempotencyKey, { ...claim, cost: null, reservationId, hold, ceiling: price.costCeilingUsd, provider }, cached.storageGeneration);
       cached = await deps.read(uid, input.idempotencyKey);
       await deps.reserveSpendCapacity(provider, price.costCeilingUsd, hold);
     }
     let response: any;
     if (route === 'credits') {
-      const generated = await deps.generateCredit({ apiKey: key, modelSlug: 'google/gemini-nano-banana-3', prompt: input.params.prompt!,
-        imageSize: input.params.imageSize, aspectRatio: nearestGeminiAspectRatio(`${source.width}:${source.height}`),
-        inputReferences: [input.source, ...(input.references || [])].map(part => `data:${part.mimeType};base64,${part.base64Data}`) });
-      response = { output_image: { mime_type: generated.mimeType, data: generated.base64Data }, actualCostUsd: generated.actualCostUsd };
+      if (input.kind === 'split_layers') {
+        response = await deps.generateCreditLayers({ apiKey: key, prompt: buildFundedLayersPrompt(input),
+          source: `data:${input.source.mimeType};base64,${input.source.base64Data}`,
+          imageSize: input.params.imageSize, aspectRatio: nearestGeminiAspectRatio(`${source.width}:${source.height}`) });
+      } else {
+        const generated = await deps.generateCredit({ apiKey: key, modelSlug: 'google/gemini-nano-banana-3', prompt: input.params.prompt!,
+          imageSize: input.params.imageSize, aspectRatio: nearestGeminiAspectRatio(`${source.width}:${source.height}`),
+          inputReferences: [input.source, ...(input.references || [])].map(part => `data:${part.mimeType};base64,${part.base64Data}`) });
+        response = { output_image: { mime_type: generated.mimeType, data: generated.base64Data }, usage: generated.usage, actualCostUsd: generated.actualCostUsd };
+      }
+      billedCost = typeof response.actualCostUsd === 'number' && Number.isFinite(response.actualCostUsd) && response.actualCostUsd >= 0
+        ? response.actualCostUsd : creativeUsageCost(response, input.params.layerCount || 1, input.params.imageSize, input.kind);
+      // Checkpoint before parsing or storing. A lost acknowledgement must recover this exact hold and cost.
+      try {
+        await deps.write(uid, input.idempotencyKey, { ...cached, cost: billedCost }, cached.storageGeneration);
+        checkpointed = true;
+      } catch {
+        const saved = await deps.read(uid, input.idempotencyKey);
+        if (saved?.attemptId !== attemptId || saved.cost !== billedCost) throw safeCreativeError(null);
+        checkpointed = true;
+      }
+      const checkpoint = await deps.read(uid, input.idempotencyKey);
+      if (checkpoint?.attemptId !== attemptId) throw safeCreativeError(null);
+      cached = checkpoint;
     } else response = await deps.generate(key, buildNb3Interaction(input, source.width, source.height));
-    const layers = await parseCreativeOutputs(response, input, source.width, source.height);
+    const layers = route === 'credits' && input.kind === 'split_layers'
+      ? await normalizeOpenRouterLayers(response.images, input.params.layerCount!, source.width, source.height)
+      : await parseCreativeOutputs(response, input, source.width, source.height);
     if (input.kind === 'split_layers' && layers.length !== input.params.layerCount) throw retryError();
     const outputs = await deps.store(uid, { ...input, idempotencyKey: `${input.idempotencyKey}-${attemptId}` }, layers);
-    const cost = route === 'credits' ? Number(response.actualCostUsd || creativeUsageCost(response, layers.length, input.params.imageSize, input.kind)) : 0;
+    const cost = billedCost ?? 0;
     const result: CreativeActionResult = { kind: input.kind, modelId: NANO_BANANA_3_MODEL, outputs, providerImageCount: layers.length,
       ...(route === 'credits' ? { milliCreditsCharged: price.milliCredits, balanceMilliCredits } : {}) };
     const delivery = { fingerprint, result, attemptId, createdAt: claim.createdAt, reservationId, hold, cost, provider, ceiling: price.costCeilingUsd };
@@ -324,7 +386,13 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     if (!durable && route === 'credits') {
       // Retain a checkpoint when reconciliation is unavailable so lease takeover can retry it.
       if (reservationId) await deps.releaseReservation({ uid, reservationId, reason: 'creative_failed' }).catch(() => { reconciled = false; });
-      if (hold) await deps.releaseSpendCapacity(provider, price.costCeilingUsd, hold).catch(() => { reconciled = false; });
+      if (hold) {
+        if (billedCost !== undefined) {
+          try { if (!await deps.recordSpendWithRetry(provider, billedCost, NANO_BANANA_3_MODEL, price.costCeilingUsd, hold)) reconciled = false; }
+          catch { reconciled = false; }
+          if (!checkpointed) reconciled = false;
+        } else await deps.releaseSpendCapacity(provider, price.costCeilingUsd, hold).catch(() => { reconciled = false; });
+      }
     }
     if (!durable && reconciled) await deps.remove(uid, input.idempotencyKey, cached.storageGeneration).catch(() => {});
     throw safeCreativeError(error);

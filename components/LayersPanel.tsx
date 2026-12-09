@@ -15,7 +15,7 @@ import { buildLayersZip, buildLayeredPowerPoint } from '../services/documentExpo
 interface Props {
   execute?: typeof runCreativeAction;
   generation: Generation; version: GenerationVersion; route: CreativeActionRoute | null;
-  onChange: (generationId: string, versionId: string, set: GenerationLayerSet, createVersion?: boolean) => void | Promise<void>;
+  onChange: (generationId: string, versionId: string, set: GenerationLayerSet, createVersion?: boolean, balanceMilliCredits?: number) => void | Promise<void>;
   onClose: () => void;
 }
 const control = `${FOCUS_RING} relative inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-lg px-2 text-[12px] font-semibold hover:bg-teal-500/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-500`;
@@ -48,7 +48,6 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
   const credits = getCreativeActionMillicredits('split_layers', { layerCount: count, imageSize: size }) / 1000;
   const usd = count * MODEL_COST_PER_IMAGE_USD['gemini-nano-banana-3'] * (size === '2K' ? 1.5 : 1);
   const price = route === 'key' ? `about $${usd.toFixed(2)} for ${count} layers at ${size}, plus thinking tokens` : `${credits} credits · Nano Banana 3`;
-  const limitation = 'Splitting into layers needs your own Gemini key in Settings';
   const guest = 'Needs a PixTaffy account with credits or your own Gemini key. No request is made as a guest.';
 
   useEffect(() => {
@@ -66,7 +65,7 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
     let active = true;
     const created: string[] = [];
     setUrls({});
-    if (!set) return;
+    if (!set) { setLoading(false); return; }
     setLoading(true);
     Promise.all(set.layers.map(async layer => {
       const url = URL.createObjectURL(await getLayerBlob(generation.id, version.id, layer)); created.push(url); return [layer.id, url];
@@ -78,7 +77,6 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
   const change = (layers: GenerationLayerSet['layers']) => { if (set) Promise.resolve(onChange(generation.id, version.id, { ...set, layers })).catch(() => setError('Layers could not be saved. Try again.')); };
   const start = async (retry = false) => {
     if (!route) { setError(guest); return; }
-    if (route === 'credits') { setError(limitation); return; }
     if (!source.current) { setError('Wait for the source image to load.'); return; }
     if (!retry && !armed) { setArmed(true); creativeJobStore.set(key, { state: 'confirming' }); return; }
     setArmed(false); setError('');
@@ -98,14 +96,14 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
       const layerSet: GenerationLayerSet = { sourceWidth: prepared.width, sourceHeight: prepared.height, createdAt: Date.now(),
         layers: result.outputs.map((output, i) => ({ ...output, id: `${job.idempotencyKey}-${i}`, order: i, visible: true,
           role: i === 0 ? 'background' : 'foreground', name: i === 0 ? 'Background' : i === result.outputs.length - 1 ? 'Text and lettering' : `Subject ${i}` })) };
-      await onChange(generation.id, version.id, layerSet, true);
+      await onChange(generation.id, version.id, layerSet, true, result.balanceMilliCredits);
       creativeJobStore.set(key, { state: 'done' });
     } catch (e) {
       if (controller.signal.aborted) return;
       const code = String((e as any)?.code || '');
       const retryable = /deadline-exceeded|unavailable|network|internal/.test(code);
       creativeJobStore.set(key, { state: 'failed', retryable,
-        message: retryable ? 'The request was interrupted. Retry with the same request id to recover it.' : /failed-precondition/.test(code) ? limitation : 'Layers could not be created. No credits were charged.' });
+        message: retryable ? 'The request was interrupted. Retry with the same request id to recover it.' : 'Layers could not be created. No credits were charged.' });
     }
   };
   const download = async (format: 'zip' | 'pptx') => {
@@ -127,8 +125,8 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
         <Button label="More layers" text="More layers cost more. Each layer is a separate PNG." onClick={() => { setCount(Math.min(6, count + 1)); setArmed(false); }}>+</Button>
         <Button label={`Output size ${size}`} text="Toggle 1K or 2K output. The initial size follows your source." onClick={() => { setSize(size === '1K' ? '2K' : '1K'); setArmed(false); }}>{size}</Button>
       </div>
-      <button type="button" aria-disabled={!route || route === 'credits' || !sourceReady} onClick={() => void start()} className={`${control} w-full border ${armed ? 'border-amber-500 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' : 'border-teal-500'}`}>
-        {armed ? 'Sure?' : 'Split into layers'}<Tip title="Split into layers" text={route === 'credits' ? limitation : route ? `${price}. Tap twice to confirm. Charged for the requested count. Google may return 3 to 6 layers. Background pixels may change.` : guest} />
+      <button type="button" aria-disabled={!route || !sourceReady} onClick={() => void start()} className={`${control} w-full border ${armed ? 'border-amber-500 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' : 'border-teal-500'}`}>
+        {armed ? 'Sure?' : 'Split into layers'}<Tip title="Split into layers" text={route ? `${price}. Tap twice to confirm. Charged for the requested count. ${route === 'credits' ? 'Credits returned if layers are unusable. ' : ''}Background pixels may change.` : guest} />
       </button>
       <p className="my-2 text-[12px] font-semibold" aria-live="polite">{price}</p>
     </>}
@@ -138,7 +136,6 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
     </div>}
     {(job.state === 'cancelled' || job.state === 'failed') && <div role="status" className="my-2 text-sm"><p>{job.message}</p>{job.retryable && <Button label="Retry request" text="Reuse the same request id to avoid a second charge for a completed request." onClick={() => void start(true)} />}</div>}
     {job.state === 'done' && <p role="status" className="text-[12px] font-semibold">Layers saved with this version.</p>}
-    {route === 'credits' && <p className="text-[12px] font-semibold text-amber-300">{limitation}</p>}
     {error && <div role="alert" className="my-2 text-sm text-red-700 dark:text-red-300">{error}{set && <Button label="Retry loading layers" text="Try Storage again. Previously fetched layers come from this browser's cache." onClick={() => setLoadAttempt(n => n + 1)} />}</div>}
     {loading && <p role="status" className="text-sm">Loading layer images…</p>}
     {set && <>

@@ -52,7 +52,7 @@ interface ImageDisplayProps {
   prepareBrandLock?: (source?: number, mask?: number) => Promise<BrandLockPayload | undefined>;
   creativeRoute?: CreativeActionRoute | null;
   onCreativeResult?: CreativeResultHandler;
-  onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet) => void | Promise<void>;
+  onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion?: boolean, balanceMilliCredits?: number) => void | Promise<void>;
   generation: Generation | null;
   onRefine: (refinementText: string) => void;
   /**
@@ -3109,7 +3109,7 @@ ${version.svgCode}
               {/* Build Studio — turn this image into a sequential reveal
                   animation (draw boxes, zoom/fade-in tour) and export MP4. */}
               <ActionButton onClick={() => { if (creativeRoute) setLayersOpen(true); }} tooltip="Split into layers"
-                description={creativeRoute === 'credits' ? 'Splitting into layers needs your own Gemini key in Settings. Nano Banana 3 on OpenRouter supports one output image.' : creativeRoute ? 'Nano Banana 3 separates this image into 3 to 6 editable PNG layers. Choose a count and see the price before confirming.' : 'Split into layers with Nano Banana 3. Needs a PixTaffy account with credits or your own Gemini key.'}>
+                description={creativeRoute ? 'Nano Banana 3 separates this image into 3 to 6 editable PNG layers. Choose a count and see the price before confirming.' : 'Split into layers with Nano Banana 3. Needs a PixTaffy account with credits or your own Gemini key.'}>
                 <Layers size={18} />
               </ActionButton>
               {layersOpen && generation && version && <LayersPanel key={`${generation.id}:${version.id}`} generation={generation} version={version} route={creativeRoute}

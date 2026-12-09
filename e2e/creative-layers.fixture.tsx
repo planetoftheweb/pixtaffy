@@ -61,7 +61,7 @@ const Fixture = () => {
     <h1 className="text-xl font-bold">PixTaffy · Synthetic layers fixture</h1>
     <p className="my-3 text-sm">Four registered PNGs. No account or cloud data.</p>
     <nav className="relative z-[130] flex max-w-[520px] flex-wrap gap-2" aria-label="Fixture states">{controls.map(label => <button key={label} type="button" className="min-h-11 rounded-lg border border-teal-700 px-3 text-sm" onClick={() => {
-      reset(); if (label === 'New split') { setSplitGeneration(null); setSet(undefined); setRoute('key'); }
+      reset(); if (label === 'New split') { setSplitGeneration(null); setSet(undefined); setRoute('credits'); }
       if (label === 'Reload history') { const saved = localStorage.getItem('synthetic-layer-history'); if (saved) setSplitGeneration(JSON.parse(saved)); }
       if (label === 'Credits') setRoute('credits'); if (label === 'BYOK') setRoute('key'); if (label === 'Guest') setRoute(null);
       if (label === 'Running') { creativeJobStore.begin(key); creativeJobStore.set(key, { startedAt: Date.now() - 75000, elapsedSeconds: 75 }); }
@@ -72,7 +72,8 @@ const Fixture = () => {
     <div aria-label="Version strip" className="flex gap-2">{generation.versions.map((entry, index) => <button key={entry.id} type="button" className="min-h-11 px-3 text-sm" onClick={() => setSplitGeneration({ ...generation, currentVersionIndex: index })}>{entry.label}</button>)}</div>
     <img alt="Synthetic source poster" src={source} className="mt-8 w-full max-w-xl rounded-xl" />
     {view === 'panel' && <LayersPanel generation={generation} version={version} route={route} onClose={() => setView('preview')} onChange={change}
-      execute={async ({ signal }) => { await new Promise(resolve => setTimeout(resolve, 50)); return signal.aborted ? 'cancelled' : { kind: 'split_layers', modelId: 'gemini-nano-banana-3', outputs: baseSet.layers, providerImageCount: 4 }; }} />}
+      execute={async ({ signal, request, route: requestRoute }) => {
+        ((window as any).__syntheticLayerRequests ||= []).push({ route: requestRoute, count: request.params.layerCount, size: request.params.imageSize }); await new Promise(resolve => setTimeout(resolve, 900)); return signal.aborted ? 'cancelled' : { kind: 'split_layers', modelId: 'gemini-nano-banana-3', outputs: baseSet.layers, providerImageCount: 4 }; }} />}
     {view === 'preview' && <ImageDisplay generation={generation} creativeRoute={null} onLayersChange={change}
       onExpandRefinementPrompt={async () => ''} onResizeCanvasRefine={async () => {}} onDeleteRefinementVersion={async () => {}}
       onRefine={() => {}} onAnalyzeRefinePrompt={async () => ''} isRefining={false} onCopy={() => {}} onDelete={() => {}} onVersionChange={() => {}}

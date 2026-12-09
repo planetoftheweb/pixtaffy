@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { HttpsError } from 'firebase-functions/v2/https';
 import {
-  buildNb3Interaction, parseLayerOutputs, parseCreativeOutputs, validateCreativePixels, validateCreativeRequest, storeCreativeOutputs,
+  buildFundedLayersPrompt, normalizeOpenRouterLayers, buildNb3Interaction, parseLayerOutputs, parseCreativeOutputs, validateCreativePixels, validateCreativeRequest, storeCreativeOutputs,
   runCreativeAction, creativeDependencies, safeCreativeError, creativeUsageCost, CREATIVE_HTTP_OPTIONS,
   creativeActionWithCredits, creativeActionWithUserKey, type CreativeActionRequest,
 } from './creativeActions';
 import { creativePrice } from './pricing';
 import { readCreativeDelivery, writeCreativeDelivery, removeCreativeClaim, deleteExpiredPaidDeliveries } from './paidDelivery';
 import { createHash } from 'node:crypto';
-import { generateOpenRouterImageCore, OPENROUTER_NB3_CAPABILITIES } from './openRouterProvider';
-import { recordSpend, reserveSpendCapacity } from './paidAi';
+import { generateOpenRouterLayersCore, generateOpenRouterImageCore, OPENROUTER_NB3_CAPABILITIES } from './openRouterProvider';
+import { recordSpendWithRetry, recordSpend, reserveSpendCapacity } from './paidAi';
 
 const png = async (width = 16, height = 9) => sharp({ create: { width, height, channels: 4, background: { r: 10, g: 30, b: 80, alpha: 0.5 } } }).png().toBuffer();
 async function input(): Promise<CreativeActionRequest> {
@@ -129,12 +129,6 @@ test('validates kinds, route, source limit, mime and count before any provider c
   }
 });
 
-test('credit splitting fails before claims, reservation, spend hold or provider calls', async () => {
-  const { deps, req, events, deliveries } = await setup(); req.data.route = 'credits';
-  deps.read = async () => { throw new Error('Must not read a claim'); };
-  await assert.rejects(runCreativeAction(req, 'credits', deps), { code: 'failed-precondition', message: 'Splitting into layers needs your own Gemini key in Settings' });
-  assert.deepEqual(events, ['rate', 'model']); assert.equal(deliveries.size, 0);
-});
 test('durable BYOK delivery replays without a second provider call; changed fingerprint conflicts', async () => {
   const { deps, req, events } = await setup();
   const result = await runCreativeAction(req, 'key', deps);
@@ -319,7 +313,7 @@ test('OpenRouter NB3 mock transport sends documented generation fields only', as
     return new Response(JSON.stringify({ data: [{ b64_json: 'A'.repeat(100) }] }), { status: 200 });
   });
   await generateOpenRouterImageCore({ apiKey: 'synthetic', modelSlug: OPENROUTER_NB3_CAPABILITIES.model, prompt: 'Synthetic', aspectRatio: '16:9', imageSize: '2K' });
-  assert.equal(OPENROUTER_NB3_CAPABILITIES.maxImages, 1); assert.equal(OPENROUTER_NB3_CAPABILITIES.splitLayers, false);
+  assert.equal(OPENROUTER_NB3_CAPABILITIES.maxImages, 1); assert.equal(OPENROUTER_NB3_CAPABILITIES.splitLayers, true);
 });
 for (const status of [400, 401, 402, 413, 429, 502]) test(`OpenRouter ${status} error discards upstream text`, async t => {
   t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ error: { message: 'PRIVATE CONTENT' } }), { status }));
@@ -459,7 +453,7 @@ for (const problem of ['storage', '400', '429', 'timeout', 'insufficient']) test
   else if (problem === 'insufficient') deps.reserveCredits = async () => { throw new HttpsError('resource-exhausted', 'Insufficient credits.'); };
   else deps.generateCredit = async () => { throw { status: problem === 'timeout' ? 504 : Number(problem) }; };
   await assert.rejects(runCreativeAction(req, 'credits', deps));
-  if (problem !== 'insufficient') { assert.ok(events.includes('release')); assert.ok(events.includes('unhold')); }
+  if (problem !== 'insufficient') { assert.ok(events.includes('release')); assert.ok(events.includes(problem === 'storage' ? 'spend' : 'unhold')); }
   deps.generateCredit = generate; deps.store = store; deps.reserveCredits = reserve;
   await runCreativeAction(req, 'credits', deps);
 });
@@ -595,4 +589,206 @@ test('installed Gemini SDK serializes all fourteen mask/reference image parts un
   });
   await creativeDependencies.generate('synthetic', wire);
   assert.equal(calls, 1);
+});
+
+async function nativeLayers(count = 4, background: 'jpeg' | 'png' = 'jpeg') {
+  const raw = Buffer.alloc(16 * 9 * 4); raw.fill(255, 4, 16);
+  const fg = await sharp(raw, { raw: { width: 16, height: 9, channels: 4 } }).png().toBuffer();
+  const bg = await sharp(await png()).removeAlpha()[background]().toBuffer();
+  return [bg, ...Array(count - 1).fill(fg)].map((bytes, i) => `data:image/${i ? 'png' : background};base64,${bytes.toString('base64')}`);
+}
+async function fundedSetup() {
+  const state = await setup(); state.req.data.route = 'credits';
+  const images = await nativeLayers();
+  const settled = new Map<string, number>();
+  const balance = { value: 20000 };
+  const reservations = new Map<string, boolean>();
+  state.deps.openRouterKey = () => 'synthetic';
+  state.deps.reserveCredits = async opts => {
+    state.events.push('reserve'); assert.equal(opts.milliCredits, creativePrice('split_layers', state.req.data.params).milliCredits);
+    const id = opts.idempotencyKey; reservations.set(id, false); balance.value -= opts.milliCredits;
+    return { reservationId: id, balanceMilliCredits: balance.value } as any;
+  };
+  state.deps.releaseReservation = async ({ reservationId }) => {
+    state.events.push('release'); if (!reservations.get(reservationId!)) { balance.value += 8000; reservations.set(reservationId!, true); }
+  };
+  state.deps.commitReservation = async ({ reservationId }) => { state.events.push('commit'); reservations.set(reservationId!, true); };
+  state.deps.reserveSpendCapacity = async provider => { assert.equal(provider, 'openrouter'); state.events.push('hold'); };
+  state.deps.releaseSpendCapacity = async provider => { assert.equal(provider, 'openrouter'); state.events.push('unhold'); };
+  state.deps.recordSpendWithRetry = async (provider, cost, _model, _ceiling, hold) => {
+    assert.equal(provider, 'openrouter'); state.events.push('spend'); settled.set(hold, cost); return true;
+  };
+  state.deps.generateCreditLayers = async wire => {
+    state.events.push('provider'); assert.equal(wire.prompt, buildFundedLayersPrompt(state.req.data));
+    return { images, actualCostUsd: 0.1524255, usage: { cost: 0.1524255 }, providerRequestId: 'synthetic' };
+  };
+  return { ...state, images, settled, balance };
+}
+
+test('funded native chat has exact verified transport, high reasoning, timeout and one request', async t => {
+  let calls = 0;
+  const images = await nativeLayers(3);
+  t.mock.method(globalThis, 'fetch', async (url: any, opts: any) => {
+    calls++; assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions'); assert.equal(opts.method, 'POST');
+    assert.ok(opts.signal instanceof AbortSignal); assert.equal(opts.headers.Authorization, 'Bearer synthetic');
+    assert.equal(opts.headers['HTTP-Referer'], 'https://pixtaffy.com'); assert.equal(opts.headers['X-Title'], 'PixTaffy');
+    assert.deepEqual(JSON.parse(opts.body), { model: 'google/gemini-nano-banana-3', modalities: ['image', 'text'], reasoning: { effort: 'high' },
+      image_config: { image_size: '2K', aspect_ratio: '16:9' }, messages: [{ role: 'user', content: [
+        { type: 'text', text: 'Synthetic decomposition' }, { type: 'image_url', image_url: { url: images[0] } }] }] });
+    return new Response(JSON.stringify({ id: 'synthetic', choices: [{ message: { images: images.map(url => ({ image_url: { url } })) } }], usage: { cost: 0.1524255 } }));
+  });
+  const result = await generateOpenRouterLayersCore({ apiKey: 'synthetic', prompt: 'Synthetic decomposition', source: images[0], imageSize: '2K', aspectRatio: '16:9' });
+  assert.deepEqual(result.images, images); assert.equal(result.actualCostUsd, 0.1524255); assert.equal(result.providerRequestId, 'synthetic'); assert.equal(calls, 1);
+  assert.equal(OPENROUTER_NB3_CAPABILITIES.splitLayers, true);
+  for (const field of ['task', 'mask', 'background'] as const) assert.equal(OPENROUTER_NB3_CAPABILITIES[field], false);
+});
+for (const failure of ['400', '429', '502', 'TimeoutError', 'network']) test(`chat ${failure} is safe and never retries`, async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; if (/^\d/.test(failure)) return new Response('PRIVATE', { status: Number(failure) }); throw Object.assign(new Error('PRIVATE'), { name: failure }); });
+  await assert.rejects(generateOpenRouterLayersCore({ apiKey: 'synthetic', prompt: 'Synthetic', source: 'data:image/png;base64,AAAA', imageSize: '1K', aspectRatio: '1:1' }), error => {
+    assert.doesNotMatch((error as Error).message, /PRIVATE|synthetic/); return true;
+  }); assert.equal(calls, 1);
+});
+for (const format of ['jpeg', 'png'] as const) test(`opaque ${format} background and genuine alpha foregrounds normalize to full-canvas RGBA PNG`, async () => {
+  const images = await nativeLayers(3, format), result = await normalizeOpenRouterLayers(images, 3, 16, 9);
+  for (const layer of result) { const meta = await sharp(layer.bytes).metadata(); assert.equal(meta.format, 'png'); assert.equal(meta.channels, 4); assert.equal(meta.width, 16); assert.equal(meta.height, 9); }
+  const original = await sharp(Buffer.from(images[1].split(',')[1], 'base64')).raw().toBuffer();
+  assert.deepEqual(await sharp(result[1].bytes).raw().toBuffer(), original);
+});
+for (const failure of ['opaque', 'empty', 'missing-alpha', 'wrong-count', 'two', 'seven', 'dimensions', 'source-aspect', 'corrupt', 'truncated', 'url', 'mime', 'oversized', 'bad-base64']) test(`native layer validation rejects ${failure}`, async () => {
+  let images = await nativeLayers(3); let count = 3, width = 16;
+  if (['opaque', 'empty', 'missing-alpha'].includes(failure)) {
+    let image = sharp({ create: { width: 16, height: 9, channels: 4, background: { r: 1, g: 2, b: 3, alpha: failure === 'empty' ? 0 : 1 } } });
+    if (failure === 'missing-alpha') image = image.removeAlpha(); images[1] = `data:image/png;base64,${(await image.png().toBuffer()).toString('base64')}`;
+  }
+  if (failure === 'wrong-count') count = 4;
+  if (failure === 'two') { count = 2; images = images.slice(0, 2); }
+  if (failure === 'seven') { count = 7; images = Array(7).fill(images[1]); }
+  if (failure === 'dimensions') images[1] = `data:image/png;base64,${(await png(17, 9)).toString('base64')}`;
+  if (failure === 'source-aspect') width = 15;
+  if (failure === 'corrupt') images[1] = 'data:image/png;base64,AAAA';
+  if (failure === 'truncated') images[1] = `data:image/png;base64,${(await png()).subarray(0, 24).toString('base64')}`;
+  if (failure === 'url') images[1] = 'https://internal.invalid/image.png';
+  if (failure === 'mime') images[1] = images[1].replace('image/png', 'image/svg+xml');
+  if (failure === 'oversized') images[1] = 'data:image/png;base64,' + 'A'.repeat(40_000_001);
+  if (failure === 'bad-base64') images[1] = 'data:image/png;base64,AA=A';
+  await assert.rejects(normalizeOpenRouterLayers(images, count, width, 9));
+});
+test('funded layers reserve fixed price, checkpoint actual cost, store, commit and replay exactly once', async () => {
+  const { deps, req, events, deliveries, settled, balance } = await fundedSetup();
+  const result = await runCreativeAction(req, 'credits', deps);
+  assert.equal(result.milliCreditsCharged, 8000); assert.equal(balance.value, 12000); assert.equal(result.outputs.length, 4);
+  assert.equal(deliveries.get(`caller:${req.data.idempotencyKey}`).cost, 0.1524255);
+  assert.deepEqual(await runCreativeAction(req, 'credits', deps), result); assert.equal(balance.value, 12000);
+  assert.equal(events.filter(e => e === 'provider').length, 1); assert.deepEqual([...settled.values()], [0.1524255]);
+  assert.ok(events.indexOf('spend') > events.indexOf('store')); assert.equal(events.includes('unhold'), false);
+});
+for (const failure of ['count', 'malformed', 'storage', 'durable', 'timeout', 'upstream']) test(`funded ${failure} refunds user and accounts for billed versus unbilled spend`, async () => {
+  const { deps, req, settled, events, balance, images } = await fundedSetup();
+  const generate = deps.generateCreditLayers, write = deps.write;
+  if (failure === 'count') images.pop();
+  if (failure === 'malformed') images[1] = 'https://internal.invalid';
+  if (failure === 'storage') deps.store = async () => { throw new Error('PRIVATE'); };
+  if (failure === 'durable') deps.write = async (...args) => { if ((args[2] as any).result) throw new Error('PRIVATE'); return write(...args); };
+  if (failure === 'timeout' || failure === 'upstream') deps.generateCreditLayers = async () => { throw { status: failure === 'timeout' ? 504 : 502 }; };
+  await assert.rejects(runCreativeAction(req, 'credits', deps)); assert.equal(balance.value, 20000); assert.equal(events.includes('commit'), false);
+  const billed = !['timeout', 'upstream'].includes(failure);
+  assert.deepEqual([...settled.values()], billed ? [0.1524255] : []); assert.equal(events.includes('unhold'), !billed);
+  deps.generateCreditLayers = generate;
+});
+for (const cost of [null, 0, 0.99]) test(`funded actual cost ${cost} preserves zero, above-ceiling cost and missing-cost fallback`, async () => {
+  const { deps, req, settled, images } = await fundedSetup();
+  deps.generateCreditLayers = async () => ({ images, actualCostUsd: cost, usage: { total_input_tokens: 100 }, providerRequestId: null });
+  await runCreativeAction(req, 'credits', deps);
+  assert.deepEqual([...settled.values()], [cost ?? creativeUsageCost({ usage: { total_input_tokens: 100 } }, 4, '1K')]);
+});
+for (const stage of ['claim', 'cost', 'delivery', 'commit', 'spend'] as const) test(`funded lost ${stage} acknowledgement recovers without a second charge`, async () => {
+  const { deps, req, balance, settled, events } = await fundedSetup();
+  let lost = false;
+  const write = deps.write, commit = deps.commitReservation, spend = deps.recordSpendWithRetry;
+  deps.write = async (...args) => { await write(...args); const value = args[2] as any;
+    if (!lost && (stage === 'claim' && !value.reservationId || stage === 'cost' && typeof value.cost === 'number' && !value.result || stage === 'delivery' && value.result)) { lost = true; throw new Error('lost ack'); }
+  };
+  deps.commitReservation = async opts => { await commit(opts); if (!lost && stage === 'commit') { lost = true; throw new Error('lost ack'); } };
+  deps.recordSpendWithRetry = async (...args) => { const done = await spend(...args); if (!lost && stage === 'spend') { lost = true; throw new Error('lost ack'); } return done; };
+  if (stage === 'commit' || stage === 'spend') await assert.rejects(runCreativeAction(req, 'credits', deps));
+  else await runCreativeAction(req, 'credits', deps);
+  await runCreativeAction(req, 'credits', deps); assert.equal(balance.value, 12000); assert.equal(settled.size, 1);
+  assert.equal(events.filter(e => e === 'provider').length, 1);
+});
+test('expired funded hard-timeout cost checkpoint settles prior hold before takeover and never releases it for free', async () => {
+  const { deps, req, deliveries, settled, events } = await fundedSetup();
+  const fingerprint = createHash('sha256').update(JSON.stringify(validateCreativeRequest(req.data, 'credits'))).digest('hex');
+  deliveries.set(`caller:${req.data.idempotencyKey}`, { fingerprint, storageGeneration: '1', attemptId: 'dead', leaseExpiresAt: 1, reservationId: 'old', hold: 'old-hold', provider: 'openrouter', cost: 0.1524255, ceiling: 0.56 });
+  await runCreativeAction(req, 'credits', deps); await runCreativeAction(req, 'credits', deps);
+  assert.equal(settled.get('old-hold'), 0.1524255); assert.equal(settled.size, 2); assert.equal(events.includes('unhold'), false); assert.equal(events.filter(e => e === 'provider').length, 1);
+});
+test('deferred billed settlement retains the durable checkpoint through a failed response and expired lease', async () => {
+  const { deps, req, deliveries, settled } = await fundedSetup();
+  const spend = deps.recordSpendWithRetry; deps.recordSpendWithRetry = async () => false;
+  deps.store = async () => { throw new Error('offline storage'); };
+  await assert.rejects(runCreativeAction(req, 'credits', deps));
+  const claim = deliveries.get(`caller:${req.data.idempotencyKey}`); assert.equal(claim.cost, 0.1524255);
+  deps.now = () => claim.leaseExpiresAt + 1; deps.recordSpendWithRetry = spend;
+  await assert.rejects(runCreativeAction(req, 'credits', deps)); assert.equal(settled.get(claim.hold), 0.1524255);
+});
+
+test('chat missing-cost fallback counts prompt, completion and included reasoning tokens once', () => {
+  assert.equal(creativeUsageCost({ usage: { prompt_tokens: 1247, completion_tokens: 9994, completion_tokens_details: { reasoning_tokens: 5216 } } }, 3, '1K'), 3 * 0.0336 + (1247 * 1.5 + 9994 * 7.5) / 1000000);
+});
+test('funded Storage failure refunds, settles actual spend, then same-id retry stores one charged result', async () => {
+  const { deps, req, events, balance, settled } = await fundedSetup(); const store = deps.store;
+  deps.store = async () => { throw Error('offline'); };
+  await assert.rejects(runCreativeAction(req, 'credits', deps)); assert.equal(balance.value, 20000); assert.equal(settled.size, 1);
+  deps.store = store; const result = await runCreativeAction(req, 'credits', deps);
+  await runCreativeAction(req, 'credits', deps);
+  assert.equal(balance.value, 12000); assert.equal(result.outputs.length, 4); assert.equal(settled.size, 2);
+  assert.equal(events.filter(e => e === 'provider').length, 2);
+});
+test('funded stale billed writer is fenced from overwriting takeover delivery and both real provider costs settle', async () => {
+  const { deps, req, deliveries, images, settled } = await fundedSetup();
+  let now = 1, finish!: () => void, entered!: () => void, calls = 0;
+  deps.now = () => now;
+  const waiting = new Promise<void>(resolve => { finish = resolve; }), started = new Promise<void>(resolve => { entered = resolve; });
+  deps.generateCreditLayers = async () => { if (++calls === 1) { entered(); await waiting; } return { images, actualCostUsd: 0.1524255, usage: null, providerRequestId: null }; };
+  const stale = runCreativeAction(req, 'credits', deps), rejected = assert.rejects(stale);
+  await started; now += 600001;
+  const winner = await runCreativeAction(req, 'credits', deps);
+  const saved = structuredClone(deliveries.get(`caller:${req.data.idempotencyKey}`));
+  finish(); await rejected;
+  assert.deepEqual(deliveries.get(`caller:${req.data.idempotencyKey}`), saved);
+  assert.deepEqual(await runCreativeAction(req, 'credits', deps), winner); assert.equal(settled.size, 2);
+});
+test('native billed malformed image container still returns cost for checkpointing', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ usage: { cost: 0.15 }, choices: [{ message: { images: { invalid: true } } }] })));
+  const generated = await generateOpenRouterLayersCore({ apiKey: 'synthetic', prompt: 'Synthetic', source: '', imageSize: '1K', aspectRatio: '1:1' });
+  assert.equal(generated.actualCostUsd, 0.15); assert.equal(generated.images, null);
+});
+
+test('real OpenRouter spend hold settlement survives lost transaction acknowledgement and remains exactly once on replay', async t => {
+  const docs = new Map<string, any>(); let loseAck = false;
+  const fakeDb = { doc: (path: string) => ({ path }), runTransaction: async (run: any) => {
+    const value = await run({ get: async (ref: any) => ({ exists: docs.has(ref.path), data: () => docs.get(ref.path) }),
+      set: (ref: any, data: any, opts?: any) => docs.set(ref.path, { ...(opts?.merge ? docs.get(ref.path) : {}), ...data }),
+      update: (ref: any, data: any) => docs.set(ref.path, { ...docs.get(ref.path), ...data }) });
+    if (loseAck) { loseAck = false; throw Error('lost ack'); } return value;
+  } };
+  t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => fakeDb);
+  const hold = '2026-12-08-synthetic-funded';
+  await reserveSpendCapacity('openrouter', 0.42, hold); loseAck = true;
+  assert.equal(await recordSpendWithRetry('openrouter', 0.1524255, 'gemini-nano-banana-3', 0.42, hold, { sleep: async () => {} }), true);
+  await recordSpendWithRetry('openrouter', 0.1524255, 'gemini-nano-banana-3', 0.42, hold);
+  assert.equal(docs.get('systemSpend/2026-12-08').openrouterUsd, 0.1524255);
+  assert.equal(docs.get('systemSpend/2026-12-08').openrouterReservedUsd, 0);
+  assert.equal(docs.get(`systemSpend/2026-12-08/holds/${hold}`).state, 'settled');
+});
+
+for (const imageSize of ['1K', '2K'] as const) for (const count of [3, 4, 5, 6]) test(`funded ${count} layers at ${imageSize} honors approved count and exact price`, async () => {
+  const { deps, req, balance } = await fundedSetup();
+  req.data.params = { layerCount: count, imageSize };
+  const images = await nativeLayers(count);
+  deps.generateCreditLayers = async wire => { assert.equal(wire.imageSize, imageSize); assert.match(wire.prompt, new RegExp(`exactly ${count}`)); return { images, actualCostUsd: 0.15, usage: null, providerRequestId: null }; };
+  const result = await runCreativeAction(req, 'credits', deps);
+  assert.equal(result.outputs.length, count); assert.equal(result.milliCreditsCharged, count * 2000);
+  assert.equal(balance.value, 20000 - count * 2000);
 });

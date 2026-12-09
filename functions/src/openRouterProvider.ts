@@ -7,14 +7,14 @@ import {
   type OpenAIImageBackground,
 } from "./openaiImageBackground";
 
-// Model-level catalog, not the generic Images schema, defines these capabilities.
+// Images has a single-output limit. Verified chat supports native aligned layers.
 export const OPENROUTER_NB3_CAPABILITIES = {
   model: 'google/gemini-nano-banana-3',
   parameters: ['resolution', 'aspect_ratio', 'n', 'input_references', 'response_format'],
   resolutions: ['1K', '2K', '4K'],
   aspectRatios: ['1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9'],
   maxImages: 1, maxReferences: 14,
-  splitLayers: false, task: false, mask: false, background: false, thinking: false,
+  splitLayers: true, task: false, mask: false, background: false, thinking: true,
 } as const;
 
 export interface OpenRouterImageResult {
@@ -129,4 +129,35 @@ export async function generateOpenRouterImageCore(input: {
     usage,
     actualCostUsd: Number((usage as { cost?: unknown } | null)?.cost ?? 0),
   };
+}
+
+/** Single paid chat request. Output validation happens after durable cost checkpointing. */
+export async function generateOpenRouterLayersCore(input: {
+  apiKey: string; prompt: string; source: string; imageSize: '1K' | '2K' | '4K'; aspectRatio: string;
+}): Promise<{ images: unknown; usage: Record<string, unknown> | null; actualCostUsd: number | null; providerRequestId: string | null }> {
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${input.apiKey.trim()}`, 'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://pixtaffy.com', 'X-Title': 'PixTaffy' },
+      signal: AbortSignal.timeout(480_000),
+      body: JSON.stringify({ model: normalizeLegacyOpenRouterSlug('google/gemini-nano-banana-3'),
+        modalities: ['image', 'text'], reasoning: { effort: 'high' },
+        image_config: { image_size: input.imageSize, aspect_ratio: input.aspectRatio },
+        messages: [{ role: 'user', content: [{ type: 'text', text: input.prompt },
+          { type: 'image_url', image_url: { url: input.source } }] }] }),
+    });
+    if (!response.ok) throw Object.assign(new Error('Image provider request failed.'), { status: response.status });
+    const json = await response.json();
+    const usage = json?.usage && typeof json.usage === 'object' ? json.usage : null;
+    const images = json?.choices?.[0]?.message?.images;
+    return { images: Array.isArray(images) ? images.map((entry: any) => entry?.image_url?.url) : null, usage,
+      actualCostUsd: typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0 ? usage.cost : null,
+      providerRequestId: typeof json?.id === 'string' ? json.id : null };
+  } catch (error) {
+    throw Object.assign(new Error('Image provider request failed.'), {
+      status: (error as { status?: number })?.status,
+      name: ['AbortError', 'TimeoutError'].includes((error as Error)?.name) ? 'TimeoutError' : 'Error',
+    });
+  }
 }
