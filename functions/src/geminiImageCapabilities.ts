@@ -30,7 +30,7 @@ export const nearestGeminiAspectRatio = (source: string, ratios: readonly string
 // Adapt explicit Interactions backgrounds to the existing GenerateContent response parser.
 export async function generateTransparentGeminiImage(ai: any, input: {
   model: string; parts: any[]; aspectRatio: string; imageSize?: unknown; background?: 'opaque' | 'transparent'; systemPrompt?: string;
-}): Promise<any> {
+}, transport?: { headers?: Record<string, string>; timeout?: number; maxRetries?: number }): Promise<any> {
   if (!supportsGeminiTransparentBackground(input.model)) throw new Error('This model does not support transparent output.');
   if (input.parts.filter(part => part.inlineData).length > NB3_MAX_REFERENCE_IMAGES) throw new Error('At most 14 reference images are supported.');
   const response = await ai.interactions.create({
@@ -38,7 +38,7 @@ export async function generateTransparentGeminiImage(ai: any, input: {
     input: interactionInputFromParts(input.parts),
     ...(input.systemPrompt?.trim() ? { system_instruction: input.systemPrompt.trim() } : {}),
     response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: nearestGeminiAspectRatio(input.aspectRatio), image_size: normalizeGeminiImageSize(input.imageSize) },
-  }, { headers: CREATIVE_HTTP_OPTIONS.headers, timeout: CREATIVE_HTTP_OPTIONS.timeout, maxRetries: 0 });
+  }, transport);
   const outputs = response.outputs || response.steps?.flatMap((step: any) => step.content || []) || [];
   const image = response.output_image || outputs.find((output: any) => output.type === 'image');
   if (!image?.data || (image.mime_type && image.mime_type !== 'image/png')) throw new Error('Missing PNG image.');
@@ -54,7 +54,8 @@ export async function generateNanoBanana3Image(ai: any, input: {
     const startedAt = Date.now();
     const totalBudgetMs = 510000;
     try {
-      return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
+      return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL },
+        { headers: CREATIVE_HTTP_OPTIONS.headers, timeout: CREATIVE_HTTP_OPTIONS.timeout, maxRetries: 0 }), modelId: NANO_BANANA_3_MODEL };
     } catch (error) {
       const failure = error as { status?: number; message?: string; error?: any };
       let body = failure?.error?.error || failure?.error;

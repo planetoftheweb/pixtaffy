@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { encryptKey, generateWithUserKey, resolveUserApiKey } from './userApiKeys';
-import { generateNanoBanana3Image, CREATIVE_HTTP_OPTIONS, nearestGeminiAspectRatio, GEMINI_EXTENDED_ASPECT_RATIOS } from './geminiImageCapabilities';
+import { generateNanoBanana3Image, generateTransparentGeminiImage, CREATIVE_HTTP_OPTIONS, nearestGeminiAspectRatio, GEMINI_EXTENDED_ASPECT_RATIOS } from './geminiImageCapabilities';
 
 const dummyKey = 'synthetic-provider-credential';
 const dummyPrompt = 'synthetic confidential illustration';
@@ -59,6 +59,52 @@ function assertSafe(error: any, logs: unknown[], status: number | undefined, cod
   assert.equal((logs[0] as any)[1].providerStatus, status);
   return true;
 }
+
+test('direct legacy helper leaves request transport unset while server explicitly supplies bounded no-retry transport', async t => {
+  const create = t.mock.fn(async (_wire: any, options: any) => {
+    return { outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] };
+  });
+  const ai = { interactions: { create } };
+  const input = { model: 'gemini-nano-banana-3', parts: [{ text: dummyPrompt }], aspectRatio: '1:1', background: 'transparent' as const };
+  await generateTransparentGeminiImage(ai, input);
+  assert.equal(create.mock.calls[0].arguments[1], undefined);
+  await generateNanoBanana3Image(ai, input);
+  assert.deepEqual(create.mock.calls[1].arguments[1], {
+    headers: CREATIVE_HTTP_OPTIONS.headers, timeout: 480000, maxRetries: 0,
+  });
+});
+
+test('direct legacy helper real SDK retains two default retries while server Interactions does not retry 503', async t => {
+  const mock = setup(t);
+  mock.mockFetch(() => mock.calls.length < 3 ? failure(503, 'UNAVAILABLE')
+    : Response.json({ outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] }));
+  const { GoogleGenAI } = require('@google/genai');
+  const ai = new GoogleGenAI({ apiKey: dummyKey, httpOptions: { apiVersion: 'v1beta' } });
+  const response = await generateTransparentGeminiImage(ai, {
+    model: 'gemini-nano-banana-3', parts: [{ text: dummyPrompt }], aspectRatio: '1:1',
+  });
+  assert.equal(response.candidates[0].content.parts[0].inlineData.data, image);
+  assert.equal(mock.calls.length, 3, 'Legacy helper retains both SDK retries');
+  mock.calls.length = 0;
+  await assert.rejects(() => mock.run(), error => assertSafe(error, mock.logs, 503, 'unavailable', 'UNAVAILABLE'));
+  assert.equal(mock.calls.length, 1, 'Server helper never retries the Interactions request');
+});
+
+test('direct legacy helper real SDK retains its default 60-second request timeout', async t => {
+  t.mock.method(console, 'warn', () => {});
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(globalThis, 'fetch', async (url: any, init: any) => {
+    const request = url instanceof Request ? url : new Request(url, init);
+    t.mock.timers.tick(59999);
+    assert.equal(request.signal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(request.signal.aborted, true, 'SDK default timeout is preserved');
+    return Response.json({ outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] });
+  });
+  const { GoogleGenAI } = require('@google/genai');
+  const ai = new GoogleGenAI({ apiKey: dummyKey, httpOptions: { apiVersion: 'v1beta' } });
+  await generateTransparentGeminiImage(ai, { model: 'gemini-nano-banana-3', parts: [{ text: dummyPrompt }], aspectRatio: '1:1' });
+});
 
 test('user-key SDK Interactions uses v1beta, revision, explicit background and nearest supported ratio', async t => {
   const mock = setup(t);
