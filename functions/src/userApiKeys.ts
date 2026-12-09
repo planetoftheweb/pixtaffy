@@ -284,7 +284,7 @@ export const generateWithUserKey = onCall(options, async request => {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     throw new HttpsError('invalid-argument', 'Invalid generation settings.');
   }
-  if (config.aspectRatio !== undefined) {
+  if (config.aspectRatio !== undefined && config.aspectRatio !== null && config.aspectRatio !== '') {
     const ratio = config.aspectRatio;
     const dimensions = typeof ratio === 'string' && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
       ? ratio.split(':').map(Number) : [];

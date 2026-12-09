@@ -126,7 +126,7 @@ for (const background of ['auto', 'opaque', 'transparent']) {
     const mock = setup(t);
     t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => { throw new Error('Invalid ratio must not reach key lookup'); });
     mock.mockFetch(() => { throw new Error('Invalid ratio must not reach a provider'); });
-    for (const aspectRatio of [16, {}, ['16:9'], null, false, '', 'wide', '1:2:3', '0:1', '1:0', '-1:2', '1:Infinity', '16:9\n', `${'9'.repeat(400)}:1`]) {
+    for (const aspectRatio of [16, {}, ['16:9'], false, 0, ' ', 'wide', '1:2:3', '0:1', '1:0', '-1:2', '1:Infinity', '16:9\n', `${'9'.repeat(400)}:1`]) {
       await assert.rejects(() => mock.run({ background, config: { aspectRatio } }), (error: any) => {
         assert.equal(error.code, 'invalid-argument');
         assert.equal(error.message, 'Use a valid positive width:height aspect ratio.');
@@ -137,11 +137,11 @@ for (const background of ['auto', 'opaque', 'transparent']) {
     assert.equal(mock.calls.length, 0);
     assert.equal(mock.logs.length, 0, 'Local validation never logs untrusted ratio values');
   });
-  for (const aspectRatio of ['7:5', '3:1', '1.5:1', undefined]) {
-    test(`callable preserves nearest mapping for ${aspectRatio ?? 'default'} ratio with ${background} background`, async t => {
+  for (const aspectRatio of ['7:5', '3:1', '1.5:1', undefined, null, '']) {
+    test(`callable preserves nearest mapping for ${JSON.stringify(aspectRatio) ?? 'undefined'} ratio with ${background} background`, async t => {
       const mock = setup(t);
       mock.mockFetch(call => {
-        const expected = nearestGeminiAspectRatio(aspectRatio ?? '1:1');
+        const expected = nearestGeminiAspectRatio(aspectRatio || '1:1');
         if (background === 'auto') {
           assert.equal(call.body.generationConfig.imageConfig.aspectRatio, expected);
           return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
