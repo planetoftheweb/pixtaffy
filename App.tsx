@@ -1,3 +1,4 @@
+import { isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from './utils/geminiImageCapabilities';
 import { TranslatePanel } from './components/TranslatePanel';
 import { TranslateBatchProgress } from './components/TranslateBatchProgress';
 import { buildTranslateRequest, runTranslateBatch, translateRows, type TranslateItem, type TranslateRow } from './services/translateService';
@@ -2669,6 +2670,7 @@ const App: React.FC = () => {
       if (!user) throw new Error('Sign in with credits or a provider key to edit with Brand Lock.');
       const lock = await prepareActiveBrandLock(1);
       const prepared = await prepareCreativeSource(await getVersionOriginalBlob(targetGeneration.id, baseVersion));
+      if (!isSupportedSourceAspect(prepared.width, prepared.height)) throw new Error(SUPPORTED_SOURCE_ASPECT_MESSAGE);
       const route = getApiKeyForModel('gemini-nano-banana-3') ? 'key' as const : 'credits' as const;
       const result = await runCreativeAction({ route, signal: new AbortController().signal, request: { kind: 'edit_object', route, idempotencyKey: makeRequestId('brand-edit'), generationId: targetGeneration.id, versionId: baseVersion.id, source: prepared.source, params: { imageSize: prepared.imageSize, action: 'edit', prompt: appendBrandLock(sanitizeEditText(refinementText), lock, 2000) }, ...(lock?.references.length ? { references: lock.references } : {}) } });
       if (result === 'cancelled') return targetGeneration;
@@ -3005,6 +3007,7 @@ const App: React.FC = () => {
         const generation = generations.find(g => g.id === item.generationId)!;
         const version = generation.versions.find(v => v.id === item.versionId)!;
         const source = await prepareCreativeSource(await getVersionOriginalBlob(generation.id, version));
+        if (!isSupportedSourceAspect(source.width, source.height)) throw new Error(SUPPORTED_SOURCE_ASPECT_MESSAGE);
         if (preparation !== translationPreparation.current) return;
         translateSources.current.set(`${item.generationId}:${item.versionId}`, source);
         preparedItems.push({ ...item, imageSize: source.imageSize });

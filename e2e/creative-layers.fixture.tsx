@@ -26,7 +26,7 @@ for (let i = 0; i < 4; i++) {
 context.clearRect(0, 0, 640, 360);
 for (const blob of blobs) { const bitmap = await createImageBitmap(blob); context.drawImage(bitmap, 0, 0); bitmap.close(); }
 // Use a larger source raster to exercise proportional layer registration.
-const sourceCanvas = document.createElement('canvas'); sourceCanvas.width = 960; sourceCanvas.height = 540;
+const sourceCanvas = document.createElement('canvas'); sourceCanvas.width = new URLSearchParams(location.search).has('unsupported') ? 2048 : 960; sourceCanvas.height = new URLSearchParams(location.search).has('unsupported') ? 1024 : 540;
 sourceCanvas.getContext('2d')!.drawImage(canvas, 0, 0, 960, 540);
 const source = sourceCanvas.toDataURL('image/png');
 const baseSet: GenerationLayerSet = { sourceWidth: 640, sourceHeight: 360, createdAt: 1,
@@ -63,7 +63,7 @@ const Fixture = () => {
   return <main className="min-h-screen bg-[#0d1117] p-4 text-white">
     <h1 className="text-xl font-bold">PixTaffy · Synthetic layers fixture</h1>
     <p className="my-3 text-sm">Four registered PNGs. No account or cloud data.</p>
-    <nav className="relative z-[130] flex max-w-[520px] flex-wrap gap-2" aria-label="Fixture states">{controls.map(label => <button key={label} type="button" className="min-h-11 rounded-lg border border-teal-700 px-3 text-sm" onClick={() => {
+    <nav hidden={new URLSearchParams(location.search).has('unsupported')} className="relative z-[130] flex max-w-[520px] flex-wrap gap-2" aria-label="Fixture states">{controls.map(label => <button key={label} type="button" className="min-h-11 rounded-lg border border-teal-700 px-3 text-sm" onClick={() => {
       reset(); if (label === 'New split') { setSplitGeneration(null); setSet(undefined); setRoute('credits'); }
       if (label === 'Reload history') { const saved = localStorage.getItem('synthetic-layer-history'); if (saved) setSplitGeneration(JSON.parse(saved)); }
       if (label === 'Credits') setRoute('credits'); if (label === 'BYOK') setRoute('key'); if (label === 'Guest') setRoute(null);

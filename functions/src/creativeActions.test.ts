@@ -591,7 +591,7 @@ test('installed Gemini SDK serializes all fourteen mask/reference image parts un
   assert.equal(calls, 1);
 });
 
-async function nativeLayers(count = 4, background: 'jpeg' | 'png' = 'jpeg', width = 16, height = 9) {
+async function nativeLayers(count = 4, background: 'jpeg' | 'png' = 'jpeg', width = 1344, height = 756) {
   const raw = Buffer.alloc(width * height * 4); raw.fill(255, 4, 16);
   const fg = await sharp(raw, { raw: { width, height, channels: 4 } }).png().toBuffer();
   const bg = await sharp(await png(width, height)).removeAlpha()[background]().toBuffer();
@@ -651,16 +651,16 @@ for (const failure of ['400', '429', '502', 'TimeoutError', 'network']) test(`ch
 });
 for (const format of ['jpeg', 'png'] as const) test(`opaque ${format} background and genuine alpha foregrounds normalize to full-canvas RGBA PNG`, async () => {
   const images = await nativeLayers(3, format), result = await normalizeOpenRouterLayers(images, 3, 16, 9, '1K');
-  for (const layer of result) { const meta = await sharp(layer.bytes).metadata(); assert.equal(meta.format, 'png'); assert.equal(meta.channels, 4); assert.equal(meta.width, 16); assert.equal(meta.height, 9); }
+  for (const layer of result) { const meta = await sharp(layer.bytes).metadata(); assert.equal(meta.format, 'png'); assert.equal(meta.channels, 4); assert.equal(meta.width, 1344); assert.equal(meta.height, 756); }
   const original = await sharp(Buffer.from(images[1].split(',')[1], 'base64')).raw().toBuffer();
   assert.deepEqual(await sharp(result[1].bytes).raw().toBuffer(), original);
 });
 for (const [width, height, outputWidth, outputHeight, tier] of [
   [2048, 2048, 1024, 1024, '1K'],
-  [2048, 1152, 1008, 567, '1K'],
-  [1536, 2048, 1344, 1792, '2K'],
-  [2048, 1152, 1792, 1008, '2K'],
-  [2048, 1152, 1008, 568, '1K'],
+  [2048, 1152, 1344, 756, '1K'],
+  [1536, 2048, 1752, 2336, '2K'],
+  [2048, 1152, 2720, 1530, '2K'],
+  [2048, 1152, 1346, 754, '1K'],
 ] as const) test(`tier-scaled ${width}x${height} source accepts native ${outputWidth}x${outputHeight} ${tier} canvas without resizing`, async () => {
   const images = await nativeLayers(3, 'jpeg', outputWidth, outputHeight);
   const result = await normalizeOpenRouterLayers(images, 3, width, height, tier);
@@ -681,7 +681,7 @@ for (const [edge, tier] of [[1100, '1K'], [2200, '2K']] as const) test(`${tier} 
 for (const failure of ['opaque', 'empty', 'missing-alpha', 'wrong-count', 'two', 'seven', 'dimensions', 'source-aspect', 'corrupt', 'truncated', 'url', 'mime', 'oversized', 'bad-base64']) test(`native layer validation rejects ${failure}`, async () => {
   let images = await nativeLayers(3); let count = 3, width = 16;
   if (['opaque', 'empty', 'missing-alpha'].includes(failure)) {
-    let image = sharp({ create: { width: 16, height: 9, channels: 4, background: { r: 1, g: 2, b: 3, alpha: failure === 'empty' ? 0 : 1 } } });
+    let image = sharp({ create: { width: 1344, height: 756, channels: 4, background: { r: 1, g: 2, b: 3, alpha: failure === 'empty' ? 0 : 1 } } });
     if (failure === 'missing-alpha') image = image.removeAlpha(); images[1] = `data:image/png;base64,${(await image.png().toBuffer()).toString('base64')}`;
   }
   if (failure === 'wrong-count') count = 4;
@@ -831,7 +831,7 @@ test('real OpenRouter spend hold settlement survives lost transaction acknowledg
 for (const imageSize of ['1K', '2K'] as const) for (const count of [3, 4, 5, 6]) test(`funded ${count} layers at ${imageSize} honors approved count and exact price`, async () => {
   const { deps, req, balance } = await fundedSetup();
   req.data.params = { layerCount: count, imageSize };
-  const images = await nativeLayers(count);
+  const images = await nativeLayers(count, 'jpeg', ...(imageSize === '2K' ? [2720, 1530] as const : [1344, 756] as const));
   deps.generateCreditLayers = async wire => { assert.equal(wire.imageSize, imageSize); assert.match(wire.prompt, new RegExp(`exactly ${count}`)); return { images, actualCostUsd: 0.15, usage: null, providerRequestId: null }; };
   const result = await runCreativeAction(req, 'credits', deps);
   assert.equal(result.outputs.length, count); assert.equal(result.milliCreditsCharged, count * 2000);
@@ -867,6 +867,9 @@ test('translate validates allowlist, glossary sanitizing, length and total input
 
 async function translateSetup(route: 'key' | 'credits') {
   const state = await editSetup(route);
+  const native = (await png(1344, 756)).toString('base64');
+  state.deps.generateCredit = async () => { state.events.push('provider'); return { base64Data: native, mimeType: 'image/png', actualCostUsd: 0.04 } as any; };
+  state.deps.generate = async () => { state.events.push('provider'); return { output_image: { mime_type: 'image/png', data: native } }; };
   state.req.data.kind = 'translate'; state.req.data.params = { imageSize: '1K', language: 'es', glossary: ['PixTaffy'] };
   return state;
 }
@@ -882,8 +885,8 @@ for (const route of ['credits', 'key'] as const) test(`translate ${route} one im
 
 test('translate credits capture actual typed source first plus brand references through shared core', async t => {
   const state = await translateSetup('credits'); state.req.data.references = [state.req.data.source, state.req.data.source];
-  state.req.data.params.prompt = 'Brand Lock: exact #ABCDEF palette and Mona Sans font.';
-  const image = (await png()).toString('base64'); let calls = 0;
+  state.req.data.params.constraints = 'Brand Lock: exact #ABCDEF palette and Mona Sans font.';
+  const image = (await png(1344, 756)).toString('base64'); let calls = 0;
   t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
     assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
     calls++; const body = JSON.parse(options.body);
@@ -899,7 +902,7 @@ test('translate credits capture actual typed source first plus brand references 
 
 test('translate BYOK actual SDK uses image and text, medium thinking, v1beta and Api-Revision', async t => {
   const state = await translateSetup('key'); let calls = 0;
-  const data = (await png()).toString('base64');
+  const data = (await png(1344, 756)).toString('base64');
   t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
     const request = new Request(url, options); const body: any = await request.json(); calls++;
     assert.match(request.url, /v1beta\/interactions/); assert.equal(request.headers.get('Api-Revision'), '2026-05-20');
@@ -919,8 +922,8 @@ for (const reason of ['validation', 'timeout', 'provider'] as const) test(`trans
   };
   await assert.rejects(runCreativeAction(state.req, 'credits', state.deps), error => !String(error).includes('secret'));
   assert.ok(state.events.includes('release'));
-  assert.equal(state.events.includes('spend'), reason === 'validation');
-  assert.equal(state.events.includes('unhold'), reason !== 'validation');
+  assert.equal(state.events.includes('spend'), true);
+  assert.equal(state.events.includes('unhold'), false);
 });
 
 test('F2 funded ordinary edit captures typed source and references at actual shared chat fetch', async t => {
@@ -979,7 +982,7 @@ for (const kind of ['edit_object', 'translate'] as const) {
       const state = kind === 'translate' ? await translateSetup('credits') : await editSetup('credits');
       const usage = { cost, prompt_tokens: 100, completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 50 } };
       const expected = typeof cost === 'number' && cost >= 0 ? cost : creativeUsageCost({ usage }, 1, '1K', kind);
-      const bytes = (await png()).toString('base64'); let calls = 0;
+      const bytes = (await png(1344, 756)).toString('base64'); let calls = 0;
       t.mock.method(globalThis, 'fetch', async (url: any) => {
         assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions'); calls++;
         return new Response(JSON.stringify({ id: 'synthetic-cost', usage, choices: [{ message: { images: malformed ? [] : [{ image_url: { url: `data:image/png;base64,${bytes}` } }] } }] }));
@@ -1004,3 +1007,123 @@ for (const kind of ['edit_object', 'translate'] as const) {
     });
   }
 }
+
+for (const started of [false, true, undefined]) test(`expired cost:null claim provider marker ${started} reconciles once through duplicate takeover`, async () => {
+  const { deps, req, deliveries, events, settled } = await fundedSetup();
+  const fingerprint = createHash('sha256').update(JSON.stringify(validateCreativeRequest(req.data, 'credits'))).digest('hex');
+  deliveries.set(`caller:${req.data.idempotencyKey}`, { fingerprint, storageGeneration: '1', attemptId: 'dead', leaseExpiresAt: 1,
+    reservationId: 'old', hold: 'old-hold', provider: 'openrouter', cost: null, ceiling: 0.56, ...(started !== undefined ? { providerStarted: started } : {}) });
+  const results = await Promise.allSettled([runCreativeAction(req, 'credits', deps), runCreativeAction(req, 'credits', deps)]);
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  await runCreativeAction(req, 'credits', deps);
+  assert.equal(events.filter(e => e === 'provider').length, 1);
+  assert.equal(events.filter(e => e === 'release').length, 1);
+  assert.equal(settled.get('old-hold'), started === false ? undefined : 0.56);
+  assert.equal(events.filter(e => e === 'unhold').length, started === false ? 1 : 0);
+});
+for (const failure of ['timeout', 'network', 'reserve', 'marker', 'marker-ack', '400']) test(`funded ${failure} accounts unknown spend and refunds exactly once`, async () => {
+  const { deps, req, events, settled, balance, deliveries } = await fundedSetup();
+  const write = deps.write;
+  if (failure === 'reserve') deps.reserveSpendCapacity = async () => { throw Error('pre-provider'); };
+  if (failure === 'marker' || failure === 'marker-ack') deps.write = async (...args) => {
+    if (args[2].providerStarted && args[2].cost === null) {
+      if (failure === 'marker-ack') await write(...args);
+      throw Error('marker write');
+    }
+    return write(...args);
+  };
+  if (['timeout', 'network', '400'].includes(failure)) deps.generateCreditLayers = async () => {
+    assert.equal(deliveries.get(`caller:${req.data.idempotencyKey}`).providerStarted, true);
+    events.push('provider'); throw failure === '400' ? { status: 400 } : { name: failure === 'timeout' ? 'TimeoutError' : 'Error' };
+  };
+  if (failure === 'marker-ack') {
+    await runCreativeAction(req, 'credits', deps); await runCreativeAction(req, 'credits', deps);
+    assert.equal(events.filter(e => e === 'provider').length, 1); assert.equal(settled.size, 1); assert.equal(balance.value, 12000); return;
+  }
+  await assert.rejects(runCreativeAction(req, 'credits', deps));
+  assert.equal(balance.value, 20000); assert.equal(events.filter(e => e === 'release').length, 1);
+  const possible = ['timeout', 'network'].includes(failure);
+  assert.equal(events.includes('unhold'), !possible);
+  assert.deepEqual([...settled.values()], possible ? [creativePrice('split_layers', req.data.params).costCeilingUsd] : []);
+  if (['reserve', 'marker'].includes(failure)) assert.equal(events.includes('provider'), false);
+});
+test('funded valid lease prevents duplicate provider submission', async () => {
+  const { deps, req, events } = await fundedSetup();
+  let finish!: () => void; const gate = new Promise<void>(resolve => { finish = resolve; }); const generate = deps.generateCreditLayers;
+  deps.generateCreditLayers = async wire => { events.push('waiting'); await gate; return generate(wire); };
+  const first = runCreativeAction(req, 'credits', deps);
+  while (!events.includes('waiting')) await new Promise(resolve => setImmediate(resolve));
+  await assert.rejects(runCreativeAction(req, 'credits', deps), /still running/);
+  assert.equal(events.includes('provider'), false); finish(); await first;
+  assert.equal(events.filter(e => e === 'provider').length, 1);
+});
+test('server translation builds base glossary and constraints once, with a specific pre-spend bound', async () => {
+  const { deps, req, events } = await translateSetup('credits');
+  req.data.params.glossary = ['x'.repeat(500)]; req.data.params.constraints = 'Brand Lock: ' + 'y'.repeat(1988);
+  const valid = validateCreativeRequest(req.data, 'credits');
+  for (const term of ['Translate all visible', 'x'.repeat(500), 'Brand Lock:']) assert.equal(valid.params.prompt!.split(term).length, 2);
+  req.data.params.constraints = 'x'.repeat(2001);
+  await assert.rejects(runCreativeAction(req, 'credits', deps), /Brand Lock constraints are too long for translation/);
+  assert.deepEqual(events, []);
+  delete req.data.params.constraints; req.data.params.prompt = 'duplicate';
+  assert.throws(() => validateCreativeRequest(req.data, 'credits'), /not a client base prompt/);
+});
+test('native tier lower and upper bounds accept all 14 ratios at both tiers', async () => {
+  const { NB3_NATIVE_DIMENSIONS, nb3NativeDimensionsMatch, isSupportedSourceAspect } = await import('./geminiImageCapabilities');
+  assert.equal(Object.keys(NB3_NATIVE_DIMENSIONS).length, 14);
+  for (const [ratio, tiers] of Object.entries(NB3_NATIVE_DIMENSIONS)) for (const tier of ['1K', '2K'] as const) {
+    const [w, h] = tiers[tier]; assert.ok(nb3NativeDimensionsMatch(w, h, ratio, tier)); assert.ok(isSupportedSourceAspect(w, h));
+    assert.equal(nb3NativeDimensionsMatch(16, 16, ratio, tier), false);
+    assert.equal(nb3NativeDimensionsMatch(w * 2, h * 2, ratio, tier), false);
+    if (tier === '2K') assert.equal(nb3NativeDimensionsMatch(...tiers['1K'], ratio, tier), false);
+  }
+  assert.equal(nb3NativeDimensionsMatch(1, 1024, '1:1', '1K'), false);
+  assert.equal(isSupportedSourceAspect(2048, 1024), false);
+});
+for (const kind of ['split_layers', 'translate'] as const) for (const edge of [16, 1024]) test(`funded ${kind} 2K rejects ${edge}px output, refunds and retains billed spend`, async () => {
+  const state = kind === 'split_layers' ? await fundedSetup() : await translateSetup('credits');
+  state.req.data.params.imageSize = '2K';
+  state.req.data.source.base64Data = (await png(1024, 1024)).toString('base64');
+  const costs: number[] = [];
+  state.deps.recordSpendWithRetry = async (_provider, cost) => { costs.push(cost); return true; };
+  state.deps.generateCreditLayers = async () => ({ images: await nativeLayers(4, 'png', edge, edge), actualCostUsd: 0.15 } as any);
+  state.deps.generateCredit = async () => ({ base64Data: (await png(edge, edge)).toString('base64'), mimeType: 'image/png', actualCostUsd: 0.15 } as any);
+  await assert.rejects(runCreativeAction(state.req, 'credits', state.deps));
+  assert.ok(state.events.includes('release')); assert.equal(state.events.includes('unhold'), false); assert.deepEqual(costs, [0.15]);
+});
+for (const kind of ['split_layers', 'edit_object', 'translate', 'cutout'] as const) test(`${kind} unsupported 2:1 source is refused before claim reservation hold or provider`, async () => {
+  const state = kind === 'translate' ? await translateSetup('key') : await editSetup('key');
+  state.req.data.kind = kind;
+  state.req.data.params = kind === 'split_layers' ? { layerCount: 4, imageSize: '1K' } : kind === 'translate' ? { imageSize: '1K', language: 'es' } : { imageSize: '1K', prompt: 'cup', alignment: 'canvas' };
+  state.req.data.source.base64Data = (await png(2048, 1024)).toString('base64');
+  state.deps.write = async () => { throw Error('must never claim'); };
+  await assert.rejects(runCreativeAction(state.req, 'key', state.deps), /Resize this image/);
+  for (const event of ['reserve', 'hold', 'provider', 'store']) assert.equal(state.events.includes(event), false);
+});
+for (const kind of ['upscale', 'cutout'] as const) test(`${kind} original aspect and centered cutout permit unsupported 2:1 source`, async () => {
+  const state = await editSetup('key'); state.req.data.kind = kind;
+  state.req.data.params = kind === 'upscale' ? { imageSize: '2K' } : { imageSize: '1K', prompt: 'cup', alignment: 'centered' };
+  state.req.data.source.base64Data = (await png(1024, 512)).toString('base64');
+  state.deps.generate = async () => { state.events.push('provider'); return { output_image: { mime_type: 'image/png', data: (await png(kind === 'upscale' ? 2048 : 1024, kind === 'upscale' ? 1024 : 512)).toString('base64') } }; };
+  await runCreativeAction(state.req, 'key', state.deps); assert.ok(state.events.includes('provider'));
+});
+test('ambiguous provider-marker acknowledgement conservatively settles and refunds through lost settlement acknowledgement and takeover', async () => {
+  const { deps, req, events, deliveries, settled, balance } = await fundedSetup();
+  const write = deps.write, read = deps.read, record = deps.recordSpendWithRetry;
+  let loseRead = false, lost = false, loseSettlement = true;
+  deps.write = async (...args) => {
+    await write(...args);
+    if (!lost && args[2].providerStarted && args[2].cost === null) { lost = true; loseRead = true; throw Error('ambiguous marker ack'); }
+  };
+  deps.read = async (...args) => { if (loseRead) { loseRead = false; throw Error('read unavailable'); } return read(...args); };
+  deps.recordSpendWithRetry = async (...args) => { await record(...args); if (loseSettlement) { loseSettlement = false; throw Error('lost settlement ack'); } return true; };
+  await assert.rejects(runCreativeAction(req, 'credits', deps));
+  assert.equal(balance.value, 20000); assert.equal(events.includes('provider'), false); assert.equal(events.includes('unhold'), false);
+  const old = deliveries.get(`caller:${req.data.idempotencyKey}`);
+  assert.equal(old.providerStarted, true); assert.equal(settled.get(old.hold), old.ceiling);
+  deps.now = () => old.leaseExpiresAt + 1;
+  await Promise.allSettled([runCreativeAction(req, 'credits', deps), runCreativeAction(req, 'credits', deps)]);
+  await runCreativeAction(req, 'credits', deps);
+  assert.equal(balance.value, 12000); assert.equal(settled.size, 2); assert.equal(settled.get(old.hold), old.ceiling);
+  assert.equal(events.filter(e => e === 'provider').length, 1); assert.equal(events.includes('unhold'), false);
+});

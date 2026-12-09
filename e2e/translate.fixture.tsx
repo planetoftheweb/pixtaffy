@@ -1,3 +1,4 @@
+import { isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from '../utils/geminiImageCapabilities';
 // Synthetic offline fixture using production components and the production batch runner.
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -8,7 +9,7 @@ import { Tip } from '../components/settings/Tip';
 import { applyEditResult, undoEditVersion } from '../services/layerService';
 import { runTranslateBatch, translateRows, type TranslateRow } from '../services/translateService';
 import type { CreativeActionRoute, Generation } from '../types';
-const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1280;
+const canvas = document.createElement('canvas'); canvas.width = new URLSearchParams(location.search).has('unsupported') ? 2048 : 1024; canvas.height = new URLSearchParams(location.search).has('unsupported') ? 1024 : 1280;
 const context = canvas.getContext('2d')!;
 context.fillStyle = '#163944'; context.fillRect(0, 0, canvas.width, canvas.height);
 context.fillStyle = '#2dd4bf'; context.font = 'bold 90px sans-serif'; context.fillText('MAKE ROOM', 70, 170);
@@ -45,12 +46,12 @@ function Fixture() {
     const undo = (event: KeyboardEvent) => { if ((event.metaKey || event.ctrlKey) && event.key === 'z' && !(event.target as HTMLElement).closest('input,textarea')) { event.preventDefault(); setGeneration(current => undoEditVersion(current, current.versions[current.currentVersionIndex].id)); } };
     window.addEventListener('keydown', undo); return () => window.removeEventListener('keydown', undo);
   }, []);
-  return <main className="min-h-screen bg-[#0d1117] p-3 text-slate-100 text-sm">
+  return <main className="min-h-screen bg-white dark:bg-[#0d1117] p-3 text-slate-900 dark:text-slate-100 text-sm">
     <h1 className="text-xl font-bold">PixTaffy · Localize slide text</h1>
     <p className="text-[12px] font-semibold my-2">Synthetic offline studio. Every request is mocked.</p>
     <button type="button" className="relative min-h-11 min-w-11 px-3 border rounded-lg focus-visible:ring-2" onClick={() => setOpen(true)}>Translate selected (3)<Tip title="Translate selection" text="Nano Banana 3, 2 credits per image and language. Review the total before spending." /></button>
     <div className="mt-4 h-[650px] relative"><ImageDisplay generation={generation} creativeRoute={route} onTranslate={() => setOpen(true)} onRefine={() => {}} onAnalyzeRefinePrompt={async () => ''} onExpandRefinementPrompt={async () => ''} onResizeCanvasRefine={async () => {}} onDeleteRefinementVersion={async () => {}} isRefining={false} onVersionChange={index => setGeneration(current => ({ ...current, currentVersionIndex: index }))} selectedModel="openai-2.5" onModelChange={() => {}} resizeAspectRatios={[]} options={{ brandColors: [], visualStyles: [], graphicTypes: [], aspectRatios: [] }} /></div>
-    {open && <TranslatePanel items={items} route={route} onClose={() => setOpen(false)} onStart={(languages, glossary) => { void start(languages, glossary); }} />}
+    {open && <TranslatePanel error={isSupportedSourceAspect(canvas.width, canvas.height) ? '' : SUPPORTED_SOURCE_ASPECT_MESSAGE} items={items} route={route} onClose={() => setOpen(false)} onStart={(languages, glossary) => { void start(languages, glossary); }} />}
     {rows.length > 0 && <TranslateBatchProgress rows={rows} onCancel={() => { if (rows.some(row => row.state === 'running' || row.state === 'queued')) controller.current?.abort(); else setRows([]); }} />}
   </main>;
 }

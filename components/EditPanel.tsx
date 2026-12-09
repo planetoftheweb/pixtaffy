@@ -1,3 +1,4 @@
+import { isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from '../utils/geminiImageCapabilities';
 import { BrandLockControl, type BrandLockControlProps } from './BrandLockControl';
 import { assertBrandInputBudget, appendBrandLock, checkPaletteBlob, type checkPalettePixels, referenceCapacity } from '../services/brandLockService';
 import type { BrandLockPayload } from '../types';
@@ -29,8 +30,9 @@ export function EditPanel({ children, generation, version, route, onResult, onCl
   const [selection, setSelection] = useState<SelectionState>({ point: null, strokes: [] });
   const [brush, setBrush] = useState(false), [target, setTarget] = useState(''), [text, setText] = useState('');
   const [alignment, setAlignment] = useState<'centered' | 'canvas'>('canvas');
+  const [aspectSupported, setAspectSupported] = useState(true);
   const [sourceSize, setSourceSize] = useState<'1K' | '2K'>('2K');
-  useEffect(() => { let active = true; void getVersionOriginalBlob(generation.id, version).then(createImageBitmap).then(image => { if (active) setSourceSize(Math.max(image.width, image.height) <= 1280 ? '1K' : '2K'); image.close(); }).catch(() => {}); return () => { active = false; }; }, [generation.id, version.id]);
+  useEffect(() => { let active = true; void getVersionOriginalBlob(generation.id, version).then(createImageBitmap).then(image => { if (active) { setSourceSize(Math.max(image.width, image.height) <= 1280 ? '1K' : '2K'); setAspectSupported(isSupportedSourceAspect(image.width, image.height)); } image.close(); }).catch(() => {}); return () => { active = false; }; }, [generation.id, version.id]);
   const [font, setFont] = useState('Mona Sans'), [message, setMessage] = useState(''), [running, setRunning] = useState(false);
   const panelRef = useRef<HTMLElement | null>(null);
   useEffect(() => { panelRef.current?.focus(); }, []);
@@ -40,11 +42,13 @@ export function EditPanel({ children, generation, version, route, onResult, onCl
   const selected = mode === 'Select' ? !!selection.point || selection.strokes.length > 0 : mode === 'Describe' && !!target.trim();
   const price = creativeActionPriceLabel(route, sourceSize);
   const gate = !route ? 'Sign in to edit with Nano Banana 3. Add your Gemini key for brush masks and cutouts.' : route === 'credits' && mode === 'Select' && selection.strokes.length > 0 ? 'Brush masks need your own Gemini key in Settings.' : '';
+  const aspectBlocked = (label: string) => !aspectSupported && (['Apply edit', 'Remove', 'Apply font', 'Fix colors', 'Retry'].includes(label) || label.startsWith('Recolor ') || label === 'Cut out' && alignment !== 'centered');
   const button = (label: string, title: string, body: string, action: () => void, icon?: React.ReactNode) => <span key={label} className="relative inline-flex">
-    <button type="button" aria-label={label} aria-describedby="edit-action-help" className="min-h-11 min-w-11 rounded-lg border border-slate-300 dark:border-slate-600 px-3 text-[12px] font-semibold hover:bg-teal-500/15 focus-visible:ring-2 focus-visible:ring-teal-500" onClick={action}>{icon || label}</button>
-    <Tip title={title} text={body} side="top" />
+    <button type="button" aria-label={label} aria-describedby="edit-action-help" aria-disabled={aspectBlocked(label)} className="min-h-11 min-w-11 rounded-lg border border-slate-300 dark:border-slate-600 px-3 text-[12px] font-semibold hover:bg-teal-500/15 focus-visible:ring-2 focus-visible:ring-teal-500" onClick={() => { if (!aspectBlocked(label)) action(); }}>{icon || label}</button>
+    <Tip title={title} text={aspectBlocked(label) ? SUPPORTED_SOURCE_ASPECT_MESSAGE : body} side="top" />
   </span>;
   const perform = async (edit: ObjectEdit | { action: 'cutout' }, retry = false) => {
+    if (!aspectSupported && !(edit.action === 'cutout' && alignment === 'centered')) { setMessage(SUPPORTED_SOURCE_ASPECT_MESSAGE); return; }
     if (gate && !(edit.action === 'cutout' && route === 'key')) { setMessage(gate); return; }
     if (edit.action === 'cutout' && mode === 'Select' && selection.strokes.length) { setMessage('For cutouts, tap or describe an object. A brush mask preserves the area outside its selection.'); return; }
     if (edit.action === 'cutout' && route !== 'key') { setMessage('Cutouts need your own Gemini key in Settings. Native transparency is unavailable on credits.'); return; }
@@ -63,6 +67,7 @@ export function EditPanel({ children, generation, version, route, onResult, onCl
       if (!request) {
         const lock = await prepareBrandLock?.(1, mode === 'Select' && selection.strokes.length ? 1 : 0);
         const prepared = await prepareCreativeSource(await getVersionOriginalBlob(generation.id, version));
+        if (!isSupportedSourceAspect(prepared.width, prepared.height) && !(edit.action === 'cutout' && alignment === 'centered')) throw new Error(SUPPORTED_SOURCE_ASPECT_MESSAGE);
         const editTarget = mode === 'Select' && selection.point ? { kind: 'tap' as const, ...selection.point } : { kind: 'describe' as const, text: edit.action === 'recolor' && paletteCheck?.status === 'off-palette' && !selected ? `all regions colored ${paletteCheck.hex}` : mode === 'Select' && selection.strokes.length ? 'the white region of the supplied binary mask' : mode === 'Describe' ? target : 'the main subject' };
         const job = creativeJobStore.begin(key, false, edit.action);
         request = { kind: edit.action === 'cutout' ? 'cutout' : 'edit_object', route: route!, idempotencyKey: job.idempotencyKey,
@@ -95,6 +100,7 @@ export function EditPanel({ children, generation, version, route, onResult, onCl
       {paletteCheck.status === 'on-palette' ? 'On palette' : paletteCheck.status === 'off-palette' ? <><span className="w-5 h-5 rounded border" style={{ background: paletteCheck.hex }} />Off palette: {paletteCheck.hex} · nearest {paletteCheck.nearest}{button('Fix colors', 'Fix colors · Nano Banana 3', `${gate || 'Recolor the off-palette regions to exactly'} ${paletteCheck.nearest}. ${price}. Saves a new undoable version.`, () => { if (!running) void perform({ action: 'recolor', hex: paletteCheck.nearest }); })}</> : 'Choose an active palette to check colors.'}
     </div>}
     <div className="flex gap-1 mb-3" role="tablist" aria-label="Edit target mode">{['Whole image', 'Select', 'Describe'].map(m => <span key={m} className="relative flex-1"><button type="button" role="tab" aria-selected={mode === m} onClick={() => setMode(m)} className={`w-full min-h-11 focus-visible:ring-2 rounded-lg text-[12px] font-semibold ${mode === m ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}>{m}</button><Tip title={m} text={m === 'Whole image' ? 'Use the current refine model and recompose controls.' : `${gate || 'Nano Banana 3 targets one object and saves a new version.'} ${price} per edit.`} /></span>)}</div>
+    {!aspectSupported && <p role="status" className="text-[12px] font-semibold">{SUPPORTED_SOURCE_ASPECT_MESSAGE}</p>}
     {mode === 'Whole image' ? <>{brandLockControl?.settings.enabled && <p className="text-[12px] font-semibold mb-2">Brand Lock edits use Nano Banana 3 · {price}. Each result is a new version.</p>}{children}</> : <div className="space-y-3">
       {mode === 'Select' ? <>
         <div className="flex gap-2">{button('Tap', 'Tap an object', 'Select an object using normalized image coordinates. Arrow keys nudge it.', () => setBrush(false), <MousePointer2 size={16} />)}{button('Brush', 'Brush selection', 'Paint a binary mask. Brush masks need your own Gemini key. Base and mask are matched at up to 2K.', () => setBrush(true), <Paintbrush size={16} />)}{button('Clear', 'Clear selection', 'Remove all tap and brush targeting.', () => setSelection({ point: null, strokes: [] }))}</div>

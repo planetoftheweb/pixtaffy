@@ -6,7 +6,7 @@ import { DownloadMenu } from '../components/DownloadMenu';
 import { ImageDisplay } from '../components/ImageDisplay';
 import { applyEditResult, undoEditVersion } from '../services/layerService';
 import type { CreativeActionResult, CreativeActionRoute, Generation } from '../types';
-const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 576;
+const canvas = document.createElement('canvas'); canvas.width = new URLSearchParams(location.search).has('unsupported') ? 2048 : 1024; canvas.height = new URLSearchParams(location.search).has('unsupported') ? 1024 : 576;
 const ctx = canvas.getContext('2d')!;
 ctx.fillStyle = '#163944'; ctx.fillRect(0, 0, 1024, 576);
 ctx.fillStyle = '#2dd4bf'; ctx.font = 'bold 62px sans-serif'; ctx.fillText('MAKE ROOM', 66, 110);

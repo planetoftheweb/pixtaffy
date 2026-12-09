@@ -11,14 +11,14 @@ import { ensureStarterGrant, reserveCredits, commitReservation, releaseReservati
 import { creativePrice } from './pricing';
 import { removeCreativeClaim, readCreativeDelivery, writeCreativeDelivery } from './paidDelivery';
 import { generateOpenRouterImageCore, generateOpenRouterLayersCore } from './openRouterProvider';
-import { assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio, nb3NativeDimensionsMatch } from './geminiImageCapabilities';
+import { assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio, nb3NativeDimensionsMatch, isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from './geminiImageCapabilities';
 
 export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale' | 'translate';
 export type CreativeActionRoute = 'credits' | 'key';
 export interface CreativeActionRequest {
   kind: CreativeActionKind; route: CreativeActionRoute; idempotencyKey: string; generationId: string; versionId: string;
   source: { base64Data: string; mimeType: string };
-  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string; language?: string; glossary?: string[] };
+  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; constraints?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string; language?: string; glossary?: string[] };
   references?: { base64Data: string; mimeType: string }[];
 }
 export interface CreativeActionOutput {
@@ -61,8 +61,12 @@ export function validateCreativeRequest(data: any, route: CreativeActionRoute): 
       || data.params.glossary.some((term: unknown) => typeof term !== 'string') || data.params.glossary.join(',').length > 500)) throw new HttpsError('invalid-argument', 'Use at most 30 glossary terms and 500 characters.');
     params.glossary = (data.params.glossary || []).map((term: string) => term.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim()).filter(Boolean);
     params.prompt = buildTranslatePrompt(params.language!, params.glossary!);
-    // The client appends the active Brand Lock constraints to this validated base prompt.
-    if (data.params.prompt) params.prompt += ' ' + clean(data.params.prompt, 2000);
+    if (data.params.prompt !== undefined) throw new HttpsError('invalid-argument', 'Translation accepts Brand Lock constraints, not a client base prompt.');
+    if (data.params.constraints !== undefined) {
+      if (typeof data.params.constraints !== 'string' || data.params.constraints.length > 2000) throw new HttpsError('invalid-argument', 'Brand Lock constraints are too long for translation. Use at most 2000 characters.');
+      params.constraints = data.params.constraints.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').trim();
+      if (params.constraints) params.prompt += ' ' + params.constraints;
+    }
   }
   if (data.kind === 'split_layers') params.layerCount = data.params.layerCount;
   if (data.kind === 'edit_object' || data.kind === 'cutout') params.prompt = clean(data.params.prompt, 2000);
@@ -308,6 +312,8 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
   if (route === 'credits' && (!['edit_object', 'split_layers', 'translate'].includes(input.kind) || input.params.mask)) throw new HttpsError('failed-precondition',
     input.params.mask ? 'Brush masks need your own Gemini key in Settings.' : 'Cutouts and upscales need your own Gemini key in Settings.');
   const source = await validateCreativePixels(input);
+  if ((['split_layers', 'edit_object', 'translate'].includes(input.kind) || input.kind === 'cutout' && input.params.alignment === 'canvas')
+    && !isSupportedSourceAspect(source.width, source.height)) throw new HttpsError('invalid-argument', SUPPORTED_SOURCE_ASPECT_MESSAGE);
   let cached = await deps.read(uid, input.idempotencyKey);
   if (cached?.result) return settle(cached);
   if (cached && cached.fingerprint !== fingerprint) return settle(cached);
@@ -329,6 +335,7 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
   if (cached?.attemptId !== attemptId) return settle(cached || {});
   let durable = false, reconciled = false, checkpointed = false;
   let billedCost: number | undefined;
+  let providerStarted = false;
   const provider = route === 'credits' ? 'openrouter' : 'gemini_image';
   const price = creativePrice(input.kind, input.params);
   let reservationId: string | null = null, hold: string | undefined, balanceMilliCredits: number | undefined;
@@ -337,8 +344,8 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     // Ledger refunds and spend settlement or release are idempotent by their ids.
     if (cached.reservationId) await deps.releaseReservation({ uid, reservationId: cached.reservationId, reason: 'creative_claim_expired' });
     if (cached.hold) {
-      if (typeof cached.cost === 'number') {
-        if (!await deps.recordSpendWithRetry(cached.provider || 'openrouter', cached.cost, NANO_BANANA_3_MODEL, cached.ceiling, cached.hold)) throw safeCreativeError(null);
+      if (typeof cached.cost === 'number' || cached.providerStarted || cached.cost === null && cached.providerStarted !== false) {
+        if (!await deps.recordSpendWithRetry(cached.provider || 'openrouter', cached.cost ?? cached.ceiling, NANO_BANANA_3_MODEL, cached.ceiling, cached.hold)) throw safeCreativeError(null);
       }
       else await deps.releaseSpendCapacity(cached.provider || 'gemini_image', cached.ceiling, cached.hold);
     }
@@ -349,9 +356,21 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
       reservationId = reservation.reservationId;
       balanceMilliCredits = reservation.balanceMilliCredits;
       hold = `${new Date(deps.now()).toISOString().slice(0, 10)}-${attemptId}`;
-      await deps.write(uid, input.idempotencyKey, { ...claim, cost: null, reservationId, hold, ceiling: price.costCeilingUsd, provider }, cached.storageGeneration);
+      await deps.write(uid, input.idempotencyKey, { ...claim, providerStarted: false, cost: null, reservationId, hold, ceiling: price.costCeilingUsd, provider }, cached.storageGeneration);
       cached = await deps.read(uid, input.idempotencyKey);
       await deps.reserveSpendCapacity(provider, price.costCeilingUsd, hold);
+    }
+    if (route === 'credits') {
+      // Persist before submission. An unreadable acknowledgement is conservatively possibly billed.
+      providerStarted = true;
+      try { await deps.write(uid, input.idempotencyKey, { ...cached, providerStarted: true }, cached.storageGeneration); }
+      catch (error) {
+        const saved = await deps.read(uid, input.idempotencyKey);
+        providerStarted = saved?.attemptId === attemptId && saved.providerStarted === true;
+        if (!providerStarted) throw error;
+      }
+      cached = await deps.read(uid, input.idempotencyKey);
+      if (cached?.attemptId !== attemptId) throw safeCreativeError(null);
     }
     let response: any;
     if (route === 'credits') {
@@ -407,10 +426,10 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
       // Retain a checkpoint when reconciliation is unavailable so lease takeover can retry it.
       if (reservationId) await deps.releaseReservation({ uid, reservationId, reason: 'creative_failed' }).catch(() => { reconciled = false; });
       if (hold) {
-        if (billedCost !== undefined) {
-          try { if (!await deps.recordSpendWithRetry(provider, billedCost, NANO_BANANA_3_MODEL, price.costCeilingUsd, hold)) reconciled = false; }
+        if (billedCost !== undefined || providerStarted && !(Number.isInteger((error as any)?.status) && (error as any).status >= 300 && (error as any).status <= 599)) {
+          try { if (!await deps.recordSpendWithRetry(provider, billedCost ?? price.costCeilingUsd, NANO_BANANA_3_MODEL, price.costCeilingUsd, hold)) reconciled = false; }
           catch { reconciled = false; }
-          if (!checkpointed) reconciled = false;
+          if (billedCost !== undefined && !checkpointed) reconciled = false;
         } else await deps.releaseSpendCapacity(provider, price.costCeilingUsd, hold).catch(() => { reconciled = false; });
       }
     }

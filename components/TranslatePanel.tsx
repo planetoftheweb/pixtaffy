@@ -26,13 +26,18 @@ export function TranslatePanel({ items, route, onClose, onStart, error = '' }: {
     if (requests > 1) confirm.trigger('translate'); else start();
   };
   const toggle = (code: string) => { confirm.reset(); setSelected(current => current.includes(code) ? current.filter(value => value !== code) : [...current, code]); };
-  const chip = (language: { code: string; name: string }) => <button key={language.code} type="button" className={`${control} ${selected.includes(language.code) ? 'bg-teal-600 text-white' : 'bg-slate-500/10'}`} aria-pressed={selected.includes(language.code)} onClick={() => toggle(language.code)}>
+  const chip = (language: { code: string; name: string }) => <button key={language.code} type="button" className={`${control} ${selected.includes(language.code) ? 'bg-brand-teal text-[#0d1117] hover:bg-teal-600' : 'bg-slate-500/10'}`} aria-pressed={selected.includes(language.code)} onClick={() => toggle(language.code)}>
     {language.name}<Tip title={language.name} text={`Translate slide text to ${language.code} with Nano Banana 3, preserving layout, fonts and colors.`} />
   </button>;
   return <section ref={panel} tabIndex={-1} aria-label="Translate text" onKeyDown={event => {
     if (event.key !== 'Escape') return;
     event.stopPropagation();
-    if (document.activeElement === searchRef.current || search) { setSearch(''); searchRef.current?.blur(); panel.current?.focus(); }
+    event.preventDefault();
+    const active = document.activeElement as HTMLElement | null;
+    if (active && panel.current?.contains(active) && active.matches('input,textarea,select,[contenteditable]:not([contenteditable="false"])')) {
+      if (active === searchRef.current) setSearch('');
+      active.blur(); panel.current?.focus();
+    } else if (search) { setSearch(''); panel.current?.focus(); }
     else onClose();
   }} className="fixed inset-x-0 bottom-0 z-[110] max-h-[85dvh] overflow-y-auto rounded-t-2xl border border-slate-500/30 bg-white p-4 text-slate-900 shadow-2xl dark:bg-[#161b22] dark:text-slate-100 sm:inset-x-auto sm:right-4 sm:bottom-4 sm:w-[440px] sm:rounded-2xl">
     <div className="flex items-center justify-between"><h2 className="text-sm font-bold">Translate text</h2><button type="button" className={control} onClick={onClose} aria-label="Close translate"><span aria-hidden>×</span><Tip title="Close translate" text="Close the language picker. Running translations continue in the progress list." /></button></div>
@@ -45,7 +50,7 @@ export function TranslatePanel({ items, route, onClose, onStart, error = '' }: {
     <p className="mt-3 text-[12px] font-semibold">Nano Banana 3 · {[...new Set(items.map(item => item.imageSize))].join(' / ')} · {requests} requests · {route === 'key' ? `about $${total.toFixed(4)} plus input and thinking` : `${total} credits`}</p>
     <p className="text-[12px] font-semibold">20 requests maximum per batch. Earlier credit requests count toward the hourly allowance.</p>
     {!route && <p className="text-[12px] font-semibold">Sign in with credits or your own Gemini key to translate. Nano Banana 3 costs 2 credits per image and language at 1K or 2K.</p>}
-    {(error || message || requests > 20) && <p role="status" className="text-[12px] font-semibold text-amber-600 dark:text-amber-400">{error || message || 'Choose fewer languages or images. The batch exceeds the 20 request hourly allowance.'}</p>}
-    <button type="button" aria-disabled={!selected.length || requests > 20 || !!error} className={`${control} mt-3 w-full ${confirm.armedKey ? 'bg-amber-500 text-[#0d1117] animate-pulse' : 'bg-teal-600 text-white'}`} {...confirm.bindDisarmOnBlur('translate')} onClick={handleTranslateClick}>{confirm.armedKey ? 'Sure?' : 'Translate'}<Tip title={confirm.armedKey ? 'Confirm translation' : 'Translate with Nano Banana 3'} text={!route ? 'Sign in with credits or your own Gemini key. 2 credits per image per language at 1K or 2K.' : `${requests} requests, ${route === 'key' ? `about $${total.toFixed(4)} plus input and thinking` : `${total} credits`}. Batches require a second tap within 2.5 seconds. Source plus brand references must fit within 14 total images. Nothing is silently dropped.`} /></button>
+    {(error || message || requests > 20) && <p role="status" className="text-[12px] font-semibold text-amber-700 dark:text-amber-400">{error || message || 'Choose fewer languages or images. The batch exceeds the 20 request hourly allowance.'}</p>}
+    <button type="button" aria-disabled={!selected.length || requests > 20 || !!error} className={`${control} mt-3 w-full ${confirm.armedKey ? 'bg-amber-500 text-[#0d1117] animate-pulse' : 'bg-brand-teal text-[#0d1117] hover:bg-teal-600'}`} {...confirm.bindDisarmOnBlur('translate')} onClick={handleTranslateClick}>{confirm.armedKey ? 'Sure?' : 'Translate'}<Tip title={confirm.armedKey ? 'Confirm translation' : 'Translate with Nano Banana 3'} text={!route ? 'Sign in with credits or your own Gemini key. 2 credits per image per language at 1K or 2K.' : `${requests} requests, ${route === 'key' ? `about $${total.toFixed(4)} plus input and thinking` : `${total} credits`}. Batches require a second tap within 2.5 seconds. Source plus brand references must fit within 14 total images. Nothing is silently dropped.`} /></button>
   </section>;
 }

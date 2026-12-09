@@ -1,3 +1,4 @@
+import { isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from '../utils/geminiImageCapabilities';
 import { FOCUS_RING } from '../utils/focusRing';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Eye, EyeOff, Layers, X, Download, ArrowUp, ArrowDown, ScanEye } from 'lucide-react';
@@ -55,8 +56,9 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
     let active = true;
     source.current = null; setSourceReady(false); setError('');
     getVersionOriginalBlob(generation.id, version).then(prepareCreativeSource).then(value => {
+      if (!isSupportedSourceAspect(value.width, value.height)) throw new Error(SUPPORTED_SOURCE_ASPECT_MESSAGE);
       if (active) { source.current = value; setSize(value.imageSize); setSourceReady(true); }
-    }).catch(() => { if (active) setError('The source image could not load. Close the panel and retry.'); });
+    }).catch(error => { if (active) setError(error instanceof Error ? error.message : 'The source image could not load. Close the panel and retry.'); });
     return () => { active = false; };
   }, [key]);
   useEffect(() => { if (!armed) return; const timer = setTimeout(() => setArmed(false), 2500); return () => clearTimeout(timer); }, [armed]);
@@ -77,7 +79,7 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
   const change = (layers: GenerationLayerSet['layers']) => { if (set) Promise.resolve(onChange(generation.id, version.id, { ...set, layers })).catch(() => setError('Layers could not be saved. Try again.')); };
   const start = async (retry = false) => {
     if (!route) { setError(guest); return; }
-    if (!source.current) { setError('Wait for the source image to load.'); return; }
+    if (!source.current) { if (!error) setError('Wait for the source image to load.'); return; }
     if (!retry && !armed) { setArmed(true); creativeJobStore.set(key, { state: 'confirming' }); return; }
     setArmed(false); setError('');
     const previousRequest = retry ? creativeJobStore.get(key).request : undefined;
@@ -126,7 +128,7 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
         <Button label={`Output size ${size}`} text="Toggle 1K or 2K output. The initial size follows your source." onClick={() => { setSize(size === '1K' ? '2K' : '1K'); setArmed(false); }}>{size}</Button>
       </div>
       <button type="button" aria-disabled={!route || !sourceReady} onClick={() => void start()} className={`${control} w-full border ${armed ? 'border-amber-500 bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200' : 'border-teal-500'}`}>
-        {armed ? 'Sure?' : 'Split into layers'}<Tip title="Split into layers" text={route ? `${price}. Tap twice to confirm. Charged for the requested count. ${route === 'credits' ? 'Credits returned if layers are unusable. ' : ''}Background pixels may change.` : guest} />
+        {armed ? 'Sure?' : 'Split into layers'}<Tip title="Split into layers" text={!sourceReady && error ? error : route ? `${price}. Tap twice to confirm. Charged for the requested count. ${route === 'credits' ? 'Credits returned if layers are unusable. ' : ''}Background pixels may change.` : guest} />
       </button>
       <p className="my-2 text-[12px] font-semibold" aria-live="polite">{price}</p>
     </>}

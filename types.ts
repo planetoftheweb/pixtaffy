@@ -535,7 +535,7 @@ export type CreativeActionRoute = 'credits' | 'key';
 export interface CreativeActionRequest {
   kind: CreativeActionKind; route: CreativeActionRoute; idempotencyKey: string; generationId: string; versionId: string;
   source: { base64Data: string; mimeType: string };
-  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string; language?: string; glossary?: string[] };
+  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; constraints?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string; language?: string; glossary?: string[] };
   references?: { base64Data: string; mimeType: string }[];
 }
 export interface CreativeActionOutput {

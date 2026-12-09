@@ -27,3 +27,6 @@
 
 - A batch is capped at 20 image/language requests, with at most two running concurrently. The credit callable allows 20 per hour and 100 per day; prior usage can reduce the allowance. The client has no remaining-rate counter, so the picker explains prior usage and the server remains authoritative. A limit failure is shown safely per row, with earlier successes retained. Requests are never silently truncated.
 - Folder translation uses the newest version of each generation, matching folder reference expansion. Translation outputs must match the requested NB3 aspect bucket and native tier canvas. No image is resized to disguise an invalid response.
+
+
+Layout-preserving Split into layers, object edits, translation and canvas-aligned cutouts support the 14 Nano Banana 3 aspect ratios only. Resize unsupported sources before running these actions. The client and server allow 1% relative aspect rounding (native table rounding is at most 0.11%) and never stretch, crop, pad or recenter to simulate registration. Exact custom sizes remain deferred. Native output tiers require each edge within max(2px, 1%) of the documented tier dimensions, including 1:8 and 8:1. UPSCALE preserves original aspect; centered cutouts retain their standalone placement behavior.

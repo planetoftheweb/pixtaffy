@@ -24,6 +24,12 @@ export function buildTranslatePrompt(language: string, glossary: string[], lock?
   const terms = parseGlossary(glossary.join('\n'));
   return appendBrandLock(`Translate all visible slide text into ${language}. Preserve the layout, positions, fonts, font sizes, colors, imagery and canvas composition. Fit the translated text into the original text areas. Keep these glossary terms verbatim and untranslated: ${terms.map(term => JSON.stringify(term)).join(', ') || '(none)'}. Return exactly one full-canvas image.`, lock, 2000);
 }
+export const TRANSLATE_CONSTRAINTS_MAX = 2000;
+export function translateConstraints(lock?: BrandLockPayload): string | undefined {
+  const constraints = lock?.block?.trim();
+  if (constraints && constraints.length > TRANSLATE_CONSTRAINTS_MAX) throw new Error('Brand Lock constraints are too long for translation. Use at most 2000 characters.');
+  return constraints || undefined;
+}
 export interface TranslateItem { generationId: string; versionId: string; imageSize: '1K' | '2K' }
 export interface TranslateRow extends TranslateItem { language: string; idempotencyKey: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled'; detail?: string }
 export function translateRows(items: TranslateItem[], languages: string[], batchId: string): TranslateRow[] {
@@ -36,9 +42,11 @@ export function translateRows(items: TranslateItem[], languages: string[], batch
 export function buildTranslateRequest(row: TranslateRow, source: CreativeActionRequest['source'], route: CreativeActionRoute,
   glossary: string[], lock?: BrandLockPayload): CreativeActionRequest {
   referenceCapacity(lock?.references.length || 0, 1);
+  buildTranslatePrompt(row.language, glossary);
+  const constraints = translateConstraints(lock);
   const request: CreativeActionRequest = { kind: 'translate', route, idempotencyKey: row.idempotencyKey,
     generationId: row.generationId, versionId: row.versionId, source,
-    params: { imageSize: row.imageSize, language: row.language, glossary, prompt: buildTranslatePrompt(row.language, glossary, lock) },
+    params: { imageSize: row.imageSize, language: row.language, glossary: parseGlossary(glossary.join('\n')), ...(constraints ? { constraints } : {}) },
     ...(lock?.references.length ? { references: lock.references } : {}),
   };
   assertBrandInputBudget([source, ...(lock?.references || [])], request);

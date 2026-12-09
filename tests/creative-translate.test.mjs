@@ -113,7 +113,8 @@ test('browser BYOK OpenRouter typed references use actual fetch body and omit em
 test('translate UI rich tips, readable text, touch controls, amber confirm, Esc layers and nonblocking cancel', () => {
   const panel = read('components/TranslatePanel.tsx'), progress = read('components/TranslateBatchProgress.tsx');
   assert.match(panel, /bg-amber-500 text-\[#0d1117\] animate-pulse/); assert.match(panel, /timeoutMs: 2500/);
-  assert.match(panel, /document.activeElement === searchRef.current/); assert.match(panel, /searchRef.current\?\.blur/);
+  assert.match(panel, /active === searchRef.current/); assert.match(panel, /active.blur/);
+  assert.match(panel, /bg-brand-teal text-\[#0d1117\]/); assert.match(panel, /text-amber-700 dark:text-amber-400/);
   assert.match(panel, /fixed inset-x-0 bottom-0/); assert.match(panel, /flex flex-wrap/);
   for (const text of [panel, progress]) { assert.doesNotMatch(text, /<(?:button|input|textarea)[^>]*\btitle=/); assert.doesNotMatch(text, /text-\[(?:[0-9]|1[01])px\]/); assert.match(text, /min-h-11 min-w-11/); assert.match(text, /<Tip title=/); }
   assert.match(progress, /provider may still bill/); assert.doesNotMatch(progress, /aria-modal|inset-0/);
@@ -153,7 +154,12 @@ test('translation request builder preflights source plus every brand reference, 
   const references = Array(13).fill(source);
   const on = translate.buildTranslateRequest(row, source, 'key', ['PixTaffy'], { references, block: 'Brand Lock: #ABCDEF #001122; Fonts: Mona Sans, Inter' });
   assert.equal(on.references, references); assert.equal(on.source, source);
-  for (const text of ['#ABCDEF', '#001122', 'Mona Sans', 'Inter', '"PixTaffy"']) assert.ok(on.params.prompt.includes(text));
+  assert.equal('prompt' in on.params, false); assert.equal('constraints' in off.params, false);
+  assert.deepEqual(plain(on.params.glossary), ['PixTaffy']);
+  for (const text of ['#ABCDEF', '#001122', 'Mona Sans', 'Inter']) assert.ok(on.params.constraints.includes(text));
+  assert.equal(on.params.constraints.split('Brand Lock:').length, 2);
+  assert.throws(() => translate.buildTranslateRequest(row, source, 'credits', [], { references: [], block: 'x'.repeat(2001) }), /Brand Lock constraints are too long for translation/);
+  assert.ok(translate.buildTranslateRequest(row, source, 'credits', ['x'.repeat(500)], { references: [], block: 'y'.repeat(2000) }));
   assert.throws(() => translate.buildTranslateRequest(row, source, 'credits', [], { references: Array(14).fill(source), block: '' }), /13 brand references/);
   assert.throws(() => translate.buildTranslateRequest(row, { ...source, base64Data: 'A'.repeat(7_000_000) }, 'credits', [], { references: [{ ...source, base64Data: 'A'.repeat(3_000_000) }], block: '' }), /Combined input/);
 });
@@ -176,4 +182,40 @@ test('translated history shows language labels in the production version rail al
   const display = read('components/ImageDisplay.tsx');
   assert.match(display, /generation\.versions\.some\(item => item\.editMetadata\?\.action === 'translate'\)/);
   assert.match(display, /text-\[12px\] font-semibold bg-black\/80 text-white truncate[\s\S]*?\{v\.label\}/);
+});
+
+test('actual App translate preparation rejects unsupported aspect before Brand Lock or callable, native passes', async () => {
+  const app = read('App.tsx'), exports = {}, errors = [], prepared = [];
+  const source = { source: { base64Data: 'YQ==', mimeType: 'image/png' }, width: 2048, height: 1024, imageSize: '2K' };
+  const start = app.indexOf('  const openTranslate ='), end = app.indexOf('  const startTranslate =', start);
+  vm.runInNewContext(ts.transpileModule(app.slice(start, end) + '\nexports.open = openTranslate;', { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, {
+    exports, translationAbort: { current: null }, translationPreparation: { current: 0 }, translateSources: { current: new Map() },
+    setError: e => errors.push(e), setTranslateError: e => errors.push(e), setTranslateItems: () => {},
+    prepareCreativeSource: async () => source, getVersionOriginalBlob: async () => ({}),
+    isSupportedSourceAspect: caps.isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE: caps.SUPPORTED_SOURCE_ASPECT_MESSAGE,
+    prepareActiveBrandLock: async () => { prepared.push(true); },
+  });
+  await exports.open([{ id: 'g', versions: [{ id: 'v' }] }]);
+  assert.match(errors.at(-1), /Resize this image/); assert.equal(prepared.length, 0);
+  source.width = 1344; source.height = 756;
+  await exports.open([{ id: 'g', versions: [{ id: 'v' }] }]);
+  assert.equal(prepared.length, 1); assert.equal(errors.at(-1), '');
+});
+test('actual App startTranslate uses bounded request builder contract for Brand Lock on and off', async () => {
+  const app = read('App.tsx'), start = app.indexOf('  const startTranslate ='), end = app.indexOf('  const handleLayersChange =', start);
+  for (const lock of [undefined, { block: 'Brand Lock: #ABCDEF Mona Sans', references: [] }]) {
+    const exports = {}, requests = [];
+    vm.runInNewContext(ts.transpileModule(app.slice(start, end) + '\nexports.start = startTranslate;', { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, {
+      exports, user: {}, translateItems: [{ generationId: 'g', versionId: 'v', imageSize: '1K' }],
+      translationStarting: { current: false }, translationPreparation: { current: 0 }, translationAbort: { current: null },
+      translateSources: { current: new Map([['g:v', { source: { base64Data: 'YQ==', mimeType: 'image/png' } }]]) },
+      prepareActiveBrandLock: async () => lock, translateRows: translate.translateRows, buildTranslateRequest: translate.buildTranslateRequest,
+      makeRequestId: () => 'synthetic-batch', getApiKeyForModel: () => null, AbortController,
+      setTranslateError: e => { assert.ok(!e.includes('too long')); }, setTranslateItems() {}, setTranslationRows() {},
+      runTranslateBatch: async ({ rows, execute }) => { for (const row of rows) await execute(row); },
+      runCreativeAction: async options => { requests.push(options.request); return 'cancelled'; }, handleCreativeResult() {},
+    });
+    await exports.start(['es', 'fr'], ['PixTaffy']); assert.equal(requests.length, 2);
+    for (const request of requests) { assert.equal('prompt' in request.params, false); assert.equal(request.params.constraints, lock?.block); assert.deepEqual(plain(request.params.glossary), ['PixTaffy']); }
+  }
 });

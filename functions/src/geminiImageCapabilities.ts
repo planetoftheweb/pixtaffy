@@ -89,8 +89,16 @@ export function nb3NativeDimensionsMatch(width: number, height: number, aspect: 
   if (!['1K', '2K'].includes(tier) || !NB3_NATIVE_DIMENSIONS[aspect]
     || ![width, height].every(n => Number.isSafeInteger(n) && n > 0)) return false;
   const [w, h] = NB3_NATIVE_DIMENSIONS[aspect][tier as '1K' | '2K'];
-  if (Math.abs(width - w) <= 2 && Math.abs(height - h) <= 2) return true;
-  const [aw, ah] = aspect.split(':').map(Number);
-  return width * height <= (tier === '1K' ? 1048576 : 4194304) * 1.02
-    && Math.abs((width / height) / (aw / ah) - 1) <= 0.005;
+  // Per-edge tolerance permits native rounding without accepting another output tier.
+  return Math.abs(width - w) <= Math.max(2, w * 0.01)
+    && Math.abs(height - h) <= Math.max(2, h * 0.01);
+}
+export const SUPPORTED_SOURCE_ASPECT_MESSAGE = 'Resize this image to one of the 14 supported Nano Banana 3 aspect ratios before using layout-preserving actions. Custom aspect sizes are not supported yet.';
+export function isSupportedSourceAspect(width: number, height: number): boolean {
+  if (![width, height].every(n => Number.isSafeInteger(n) && n > 0)) return false;
+  // Native table rounding is at most 0.11%; 1% also allows ordinary upload rounding.
+  return Object.keys(NB3_NATIVE_DIMENSIONS).some(ratio => {
+    const [w, h] = ratio.split(':').map(Number);
+    return Math.abs((width / height) / (w / h) - 1) <= 0.01;
+  });
 }
