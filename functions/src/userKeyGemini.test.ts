@@ -190,12 +190,12 @@ for (const aspectRatio of ['16x9', '16/9', '16_9', '16X9', '16×9', ' 16 : 9 ', 
   }
 }
 
-for (const model of ['gemini', 'gemini-nano-banana-3', 'openai-2.5', 'openrouter:google/gemini-nano-banana-3']) {
-  test(`callable rejects whitespace inside ratio dimensions before key lookup for ${model}`, async t => {
+for (const model of ['gemini', 'gemini-nano-banana-3', 'gemini-svg', 'openai-2.5', 'openrouter:google/gemini-nano-banana-3']) {
+  test(`callable rejects invalid ratio types and malformed dimensions before key lookup for ${model}`, async t => {
     const mock = setup(t);
     t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => { throw new Error('Invalid ratio must not reach key lookup'); });
     mock.mockFetch(() => { throw new Error('Invalid ratio must not reach a provider'); });
-    for (const aspectRatio of ['4:3 2', '1 6:9', '1\t6x9', '16/9\n2', '1 .5:1', '1. 5:1', '1_6:9']) {
+    for (const aspectRatio of [16, {}, ['16:9'], false, ' ', '4:3 2', '1 6:9', '1\t6x9', '16/9\n2', '1 .5:1', '1. 5:1', '1_6:9', '16xx9', '0:1']) {
       await assert.rejects(() => mock.run({ model, background: 'auto', config: { aspectRatio } }), (error: any) => {
         assert.equal(error.code, 'invalid-argument');
         assert.equal(error.message, 'Use a valid positive width:height aspect ratio.');
@@ -206,6 +206,28 @@ for (const model of ['gemini', 'gemini-nano-banana-3', 'openai-2.5', 'openrouter
     assert.equal(mock.calls.length, 0);
     assert.equal(mock.logs.length, 0);
   });
+}
+
+for (const model of ['openai', 'openai-2.5', 'openai-2.6', 'openai-mini', 'gemini-svg']) {
+  for (const aspectRatio of ['A4', 'Letter', 'Extra Wide']) {
+    test(`callable preserves named preset ${aspectRatio} for ${model}`, async t => {
+      const isSvg = model === 'gemini-svg';
+      const mock = setup(t, isSvg ? 'gemini' : 'openai');
+      const svgCode = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>';
+      mock.mockFetch(call => {
+        if (isSvg) {
+          assert.match(call.url, /gemini-flash-latest:generateContent$/);
+          assert.equal(call.body.generationConfig?.imageConfig, undefined);
+          return Response.json({ candidates: [{ content: { parts: [{ text: svgCode }] } }] });
+        }
+        assert.equal(call.body.size, '1024x1024');
+        return Response.json({ data: [{ b64_json: image }] });
+      });
+      const result = await mock.run({ model, background: 'auto', config: { aspectRatio } });
+      assert.equal(result.base64Data, isSvg ? Buffer.from(svgCode).toString('base64') : image);
+      assert.equal(mock.calls.length, 1);
+    });
+  }
 }
 
 test('callable rejects malformed settings containers before ratio normalization', async t => {

@@ -290,11 +290,14 @@ export const generateWithUserKey = onCall(options, async request => {
       : config.aspectRatio;
     const dimensions = typeof ratio === 'string' && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
       ? ratio.split(':').map(Number) : [];
-    if (dimensions.length !== 2 || !dimensions.every(value => Number.isFinite(value) && value > 0)
-      || !Number.isFinite(dimensions[0] / dimensions[1]) || dimensions[0] / dimensions[1] <= 0) {
+    // Named presets historically use OpenAI's square default and are ignored by SVG.
+    const namedPreset = (model.startsWith('openai') || model === 'gemini-svg')
+      && typeof config.aspectRatio === 'string' && /^[a-z][a-z0-9 -]*$/i.test(config.aspectRatio.trim());
+    if (!namedPreset && (dimensions.length !== 2 || !dimensions.every(value => Number.isFinite(value) && value > 0)
+      || !Number.isFinite(dimensions[0] / dimensions[1]) || dimensions[0] / dimensions[1] <= 0)) {
       throw new HttpsError('invalid-argument', 'Use a valid positive width:height aspect ratio.');
     }
-    config.aspectRatio = ratio;
+    if (!namedPreset) config.aspectRatio = ratio;
   }
   if (action === 'refine' && (typeof prompt !== 'string' || !prompt.trim())) {
     throw new HttpsError('invalid-argument', 'Enter the change you want to make before refining.');
