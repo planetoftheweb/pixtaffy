@@ -591,10 +591,10 @@ test('installed Gemini SDK serializes all fourteen mask/reference image parts un
   assert.equal(calls, 1);
 });
 
-async function nativeLayers(count = 4, background: 'jpeg' | 'png' = 'jpeg') {
-  const raw = Buffer.alloc(16 * 9 * 4); raw.fill(255, 4, 16);
-  const fg = await sharp(raw, { raw: { width: 16, height: 9, channels: 4 } }).png().toBuffer();
-  const bg = await sharp(await png()).removeAlpha()[background]().toBuffer();
+async function nativeLayers(count = 4, background: 'jpeg' | 'png' = 'jpeg', width = 16, height = 9) {
+  const raw = Buffer.alloc(width * height * 4); raw.fill(255, 4, 16);
+  const fg = await sharp(raw, { raw: { width, height, channels: 4 } }).png().toBuffer();
+  const bg = await sharp(await png(width, height)).removeAlpha()[background]().toBuffer();
   return [bg, ...Array(count - 1).fill(fg)].map((bytes, i) => `data:image/${i ? 'png' : background};base64,${bytes.toString('base64')}`);
 }
 async function fundedSetup() {
@@ -650,10 +650,33 @@ for (const failure of ['400', '429', '502', 'TimeoutError', 'network']) test(`ch
   }); assert.equal(calls, 1);
 });
 for (const format of ['jpeg', 'png'] as const) test(`opaque ${format} background and genuine alpha foregrounds normalize to full-canvas RGBA PNG`, async () => {
-  const images = await nativeLayers(3, format), result = await normalizeOpenRouterLayers(images, 3, 16, 9);
+  const images = await nativeLayers(3, format), result = await normalizeOpenRouterLayers(images, 3, 16, 9, '1K');
   for (const layer of result) { const meta = await sharp(layer.bytes).metadata(); assert.equal(meta.format, 'png'); assert.equal(meta.channels, 4); assert.equal(meta.width, 16); assert.equal(meta.height, 9); }
   const original = await sharp(Buffer.from(images[1].split(',')[1], 'base64')).raw().toBuffer();
   assert.deepEqual(await sharp(result[1].bytes).raw().toBuffer(), original);
+});
+for (const [width, height, outputWidth, outputHeight, tier] of [
+  [2048, 2048, 1024, 1024, '1K'],
+  [2048, 1152, 1008, 567, '1K'],
+  [1536, 2048, 1344, 1792, '2K'],
+  [2048, 1152, 1792, 1008, '2K'],
+  [2048, 1152, 1008, 568, '1K'],
+] as const) test(`tier-scaled ${width}x${height} source accepts native ${outputWidth}x${outputHeight} ${tier} canvas without resizing`, async () => {
+  const images = await nativeLayers(3, 'jpeg', outputWidth, outputHeight);
+  const result = await normalizeOpenRouterLayers(images, 3, width, height, tier);
+  assert.equal(result.length, 3);
+  for (const layer of result) {
+    const meta = await sharp(layer.bytes).metadata();
+    assert.equal(meta.width, outputWidth); assert.equal(meta.height, outputHeight);
+    assert.equal(meta.channels, 4); assert.equal(meta.format, 'png');
+  }
+  for (let i = 0; i < images.length; i++) {
+    const original = await sharp(Buffer.from(images[i].split(',')[1], 'base64')).ensureAlpha().raw().toBuffer();
+    assert.deepEqual(await sharp(result[i].bytes).raw().toBuffer(), original);
+  }
+});
+for (const [edge, tier] of [[1025, '1K'], [2049, '2K']] as const) test(`${tier} rejects an oversized ${edge}px native canvas`, async () => {
+  await assert.rejects(normalizeOpenRouterLayers(await nativeLayers(3, 'jpeg', edge, edge), 3, 2048, 2048, tier));
 });
 for (const failure of ['opaque', 'empty', 'missing-alpha', 'wrong-count', 'two', 'seven', 'dimensions', 'source-aspect', 'corrupt', 'truncated', 'url', 'mime', 'oversized', 'bad-base64']) test(`native layer validation rejects ${failure}`, async () => {
   let images = await nativeLayers(3); let count = 3, width = 16;
@@ -672,7 +695,29 @@ for (const failure of ['opaque', 'empty', 'missing-alpha', 'wrong-count', 'two',
   if (failure === 'mime') images[1] = images[1].replace('image/png', 'image/svg+xml');
   if (failure === 'oversized') images[1] = 'data:image/png;base64,' + 'A'.repeat(40_000_001);
   if (failure === 'bad-base64') images[1] = 'data:image/png;base64,AA=A';
-  await assert.rejects(normalizeOpenRouterLayers(images, count, width, 9));
+  await assert.rejects(normalizeOpenRouterLayers(images, count, width, 9, '1K'));
+});
+test('funded 2048-square source delivers three native 1024-square layers at 1K and replays without a second charge', async () => {
+  const { deps, req, events, settled, balance } = await fundedSetup();
+  req.data.source.base64Data = (await png(2048, 2048)).toString('base64');
+  req.data.params.layerCount = 3;
+  const images = await nativeLayers(3, 'jpeg', 1024, 1024);
+  deps.generateCreditLayers = async wire => {
+    events.push('provider'); assert.equal(wire.imageSize, '1K'); assert.equal(wire.aspectRatio, '1:1');
+    return { images, actualCostUsd: 0.1524255, usage: { cost: 0.1524255 }, providerRequestId: 'synthetic' };
+  };
+  const result = await runCreativeAction(req, 'credits', deps);
+  assert.equal(result.milliCreditsCharged, 6000); assert.equal(balance.value, 14000);
+  assert.equal(result.outputs.length, 3);
+  for (const output of result.outputs) { assert.equal(output.width, 1024); assert.equal(output.height, 1024); }
+  assert.deepEqual(await runCreativeAction(req, 'credits', deps), result);
+  assert.equal(events.filter(event => event === 'provider').length, 1);
+  assert.deepEqual([...settled.values()], [0.1524255]);
+});
+test('native canvases reject unequal layers even when both canvases match the source aspect', async () => {
+  const images = await nativeLayers(3);
+  images[1] = (await nativeLayers(3, 'jpeg', 32, 18))[1];
+  await assert.rejects(normalizeOpenRouterLayers(images, 3, 2048, 1152, '1K'));
 });
 test('funded layers reserve fixed price, checkpoint actual cost, store, commit and replay exactly once', async () => {
   const { deps, req, events, deliveries, settled, balance } = await fundedSetup();

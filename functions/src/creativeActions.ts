@@ -133,10 +133,12 @@ export async function parseLayerOutputs(response: any): Promise<Array<{ bytes: B
 }
 
 export function buildFundedLayersPrompt(request: CreativeActionRequest): string {
-  return `Decompose this image into exactly ${request.params.layerCount} separate full-canvas registered layers. Return each layer as its own PNG image in this one response, not a contact sheet. Keep every element at its EXACT original coordinates and scale. Do not re-center, enlarge or crop. Layer 0, named Background: clean fully inpainted background with all foreground and text removed. Separate the main subjects or graphic blocks into the middle layers, and put title lettering and text in the last layer. Each foreground layer must be transparent outside its elements. Stack in bottom-to-top order to reconstruct the original image. Maintain the source canvas dimensions and aspect ratio.`;
+  return `Decompose this image into exactly ${request.params.layerCount} separate full-canvas registered layers. Return each layer as its own PNG image in this one response, not a contact sheet. Keep every element at its EXACT original coordinates and scale. Do not re-center, enlarge or crop. Layer 0, named Background: clean fully inpainted background with all foreground and text removed. Separate the main subjects or graphic blocks into the middle layers, and put title lettering and text in the last layer. Each foreground layer must be transparent outside its elements. Stack in bottom-to-top order to reconstruct the original image. Maintain the source full-canvas aspect ratio and proportional registration at the requested output resolution.`;
 }
 
-export async function normalizeOpenRouterLayers(images: unknown, count: number, width: number, height: number) {
+export async function normalizeOpenRouterLayers(images: unknown, count: number, width: number, height: number, imageSize: '1K' | '2K') {
+  const maxEdge = imageSize === '1K' ? 1024 : 2048;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw retryError();
   if (!Array.isArray(images) || count < 3 || count > 6 || images.length !== count) throw retryError();
   const layers = [];
   let total = 0;
@@ -151,7 +153,10 @@ export async function normalizeOpenRouterLayers(images: unknown, count: number, 
       const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
       const meta = await image.metadata();
       if (meta.format !== match[1].toLowerCase() || meta.pages && meta.pages !== 1
-        || meta.width !== width || meta.height !== height) throw retryError();
+        || !meta.width || !meta.height || Math.max(meta.width, meta.height) > maxEdge) throw retryError();
+      // Allow pixel rounding across resolution tiers while preserving full-canvas registration.
+      if (Math.abs((meta.width / meta.height) / (width / height) - 1) > 0.005
+        || layers.length && (meta.width !== layers[0].width || meta.height !== layers[0].height)) throw retryError();
       // Inspect native alpha before adding an opaque alpha channel to the background.
       const { data, info } = await image.clone().toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       if (index > 0) {
@@ -362,7 +367,7 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
       cached = checkpoint;
     } else response = await deps.generate(key, buildNb3Interaction(input, source.width, source.height));
     const layers = route === 'credits' && input.kind === 'split_layers'
-      ? await normalizeOpenRouterLayers(response.images, input.params.layerCount!, source.width, source.height)
+      ? await normalizeOpenRouterLayers(response.images, input.params.layerCount!, source.width, source.height, input.params.imageSize as '1K' | '2K')
       : await parseCreativeOutputs(response, input, source.width, source.height);
     if (input.kind === 'split_layers' && layers.length !== input.params.layerCount) throw retryError();
     const outputs = await deps.store(uid, { ...input, idempotencyKey: `${input.idempotencyKey}-${attemptId}` }, layers);

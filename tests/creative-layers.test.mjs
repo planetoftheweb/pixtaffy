@@ -237,3 +237,51 @@ test('funded layer result persists a new undoable version even when layer fetch 
     assert.deepEqual(plain(layers.undoLayerVersion(persisted, persisted.versions[1].id)), original);
   }
 });
+
+for (const [sourceWidth, sourceHeight, width, height] of [[2048, 2048, 1024, 1024], [2048, 1152, 1008, 567], [1536, 2048, 1344, 1792]]) {
+  test(`production split handler preserves ${sourceWidth}x${sourceHeight} composite with ${width}x${height} layer canvas through preview, PPTX and Build`, async () => {
+    const panel = read('components/LayersPanel.tsx');
+    const handler = panel.slice(panel.indexOf('  const start ='), panel.indexOf('  const download ='));
+    const original = { id: 'g', versions: [{ id: 'v', number: 1, imageData: 'unchanged-source', mimeType: 'image/png', aspectRatio: `${sourceWidth}:${sourceHeight}` }], currentVersionIndex: 0 };
+    const before = JSON.stringify(original), outputs = [0, 1, 2].map(i => sample(i, { width, height }));
+    let saved, changed;
+    const exports = {};
+    vm.runInNewContext(ts.transpileModule(handler + '\nexports.start = start;', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+      exports, route: 'credits', armed: true, source: { current: { width: sourceWidth, height: sourceHeight, source: {} } },
+      key: 'g:v', count: 3, size: '1K', generation: original, version: original.versions[0], abort: {}, AbortController,
+      setError: () => {}, setArmed: () => {}, Date,
+      creativeJobStore: { begin: () => ({ idempotencyKey: 'synthetic-request' }), set: () => {}, accept: () => true },
+      execute: async () => ({ outputs, balanceMilliCredits: 12000 }),
+      onChange: async (g, v, set, createVersion) => {
+        assert.equal(g, 'g'); assert.equal(v, 'v'); assert.equal(createVersion, true);
+        saved = set; changed = layers.applyLayerSet(original, v, set, 'new', createVersion);
+      },
+    });
+    await exports.start();
+    assert.ok(saved, 'handler delivers result');
+    assert.equal(saved.sourceWidth, width); assert.equal(saved.sourceHeight, height);
+    assert.equal(JSON.stringify(original), before);
+    assert.equal(changed.versions[1].imageData, original.versions[0].imageData);
+    assert.deepEqual(plain(layers.undoLayerVersion(changed, 'new')), original);
+    assert.deepEqual(plain(saved.layers.map(l => l.name)), ['Background', 'Subject 1', 'Text and lettering']);
+    assert.match(panel, /aspectRatio: `\$\{set.sourceWidth\}\/\$\{set.sourceHeight\}`/);
+    const rgba = new Uint8Array(width * height * 4);
+    for (let y = Math.floor(height / 4); y < Math.floor(height * 3 / 4); y++) {
+      for (let x = width / 4; x < width * 3 / 4; x++) rgba[(y * width + x) * 4 + 3] = 255;
+    }
+    const bounds = layers.alphaBounds(rgba, width, height);
+    const steps = layers.layersToBuildSteps(saved.layers, { 'synthetic-request-1': bounds, 'synthetic-request-2': bounds });
+    assert.equal(steps.length, 2);
+    assert.equal(steps[0].shapes[0].points[0].x, 0.25);
+    assert.equal(steps[0].shapes[0].points[0].y, Math.floor(height / 4) / height);
+    const pictures = [], layouts = [];
+    class Pptx { defineLayout(layout) { layouts.push(layout); } addSlide() { return { addImage: image => pictures.push(image) }; } async write() { return new Blob(['pptx']); } }
+    class Reader { readAsDataURL() { this.result = 'data:image/png;base64,synthetic'; this.onload(); } }
+    const exporter = load('services/documentExportService.ts', { './layerService': layers, './imageCache': { getLayerBlob: async () => new Blob(['synthetic']) },
+      './batchExportService': {}, jszip: { default: JSZip }, pptxgenjs: { default: Pptx } }, { FileReader: Reader });
+    await exporter.buildLayeredPowerPoint('g', 'new', saved);
+    assert.equal(layouts[0].height, 10 * height / width);
+    assert.equal(pictures.length, 3);
+    for (const image of pictures) assert.deepEqual([image.x, image.y, image.w, image.h], [0, 0, 10, 10 * height / width]);
+  });
+}

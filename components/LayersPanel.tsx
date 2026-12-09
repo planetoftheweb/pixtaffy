@@ -93,7 +93,7 @@ export const LayersPanel: React.FC<Props> = ({ generation, version, route, onCha
       const result = await execute({ route, signal: controller.signal, request });
       if (result === 'cancelled' || !creativeJobStore.accept(key, job.idempotencyKey, result)) return;
       creativeJobStore.set(key, { state: 'storing' });
-      const layerSet: GenerationLayerSet = { sourceWidth: prepared.width, sourceHeight: prepared.height, createdAt: Date.now(),
+      const layerSet: GenerationLayerSet = { sourceWidth: result.outputs[0].width, sourceHeight: result.outputs[0].height, createdAt: Date.now(),
         layers: result.outputs.map((output, i) => ({ ...output, id: `${job.idempotencyKey}-${i}`, order: i, visible: true,
           role: i === 0 ? 'background' : 'foreground', name: i === 0 ? 'Background' : i === result.outputs.length - 1 ? 'Text and lettering' : `Subject ${i}` })) };
       await onChange(generation.id, version.id, layerSet, true, result.balanceMilliCredits);

@@ -25,7 +25,10 @@ for (let i = 0; i < 4; i++) {
 }
 context.clearRect(0, 0, 640, 360);
 for (const blob of blobs) { const bitmap = await createImageBitmap(blob); context.drawImage(bitmap, 0, 0); bitmap.close(); }
-const source = canvas.toDataURL('image/png');
+// Use a larger source raster to exercise proportional layer registration.
+const sourceCanvas = document.createElement('canvas'); sourceCanvas.width = 960; sourceCanvas.height = 540;
+sourceCanvas.getContext('2d')!.drawImage(canvas, 0, 0, 960, 540);
+const source = sourceCanvas.toDataURL('image/png');
 const baseSet: GenerationLayerSet = { sourceWidth: 640, sourceHeight: 360, createdAt: 1,
   layers: names.map((name, i) => ({ id: `synthetic-${i}`, name, index: i, order: i, visible: true, role: i === 0 ? 'background' : 'foreground',
     imageUrl: urls[i], storagePath: `users/synthetic/history/synthetic/layer-${i}.png`, width: 640, height: 360, mimeType: 'image/png' })) };
