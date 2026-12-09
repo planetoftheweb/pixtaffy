@@ -44,16 +44,16 @@ function funded(core?: typeof generateOpenRouterImageCore, store = common.storeR
   return { handler, calls, reservations, keys, events, costs, deliveries, refunds };
 }
 function byok(core?: typeof generateOpenRouterImageCore, store = common.storeReferenceGeneration, generatedImage = image) {
-  const calls: any[] = [], keys: string[] = [];
+  const calls: any[] = [], keys: string[] = [], stores: any[] = [];
   const text = read('userApiKeys');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithUserKey ='), text.indexOf('// Admin tables cannot')), {
-    ...common, storeReferenceGeneration: store, options: {}, enabled: async () => 'synthetic-owner',
+    ...common, storeReferenceGeneration: async (...args: any[]) => { stores.push(args); return (store as any)(...args); }, options: {}, enabled: async () => 'synthetic-owner',
     resolveUserApiKey: async (_uid: string, model: string) => { keys.push(model); return 'synthetic-user-key'; },
     generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); return core ? core(input as any) : image; },
     GoogleGenAI: class { models = { generateContent: async (request: unknown) => { calls.push(request); return { candidates: [{ content: { parts: [{ inlineData: { data: generatedImage.base64Data, mimeType: generatedImage.mimeType } }] } }] }; } }; },
     UserKeyProviderError: class extends Error {}, warn() {},
   }).generateWithUserKey;
-  return { handler, calls, keys };
+  return { handler, calls, keys, stores };
 }
 for (const n of [0, 1, 13, 14]) test(`Brand Lock generation sends every one of ${n} references on funded and Gemini/OpenRouter BYOK routes`, async () => {
   const references = Array(n).fill(image);
@@ -88,9 +88,11 @@ test('lock-off golden generation requests preserve Gemini, funded and OpenRouter
   const credit = funded(); await credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', idempotencyKey: 'synthetic-job' } });
   assert.deepEqual(plain(credit.calls[0]), { apiKey: 'synthetic-binding', modelSlug: 'google/gemini-nano-banana-3', prompt: 'Synthetic', aspectRatio: '1:1', background: 'auto', imageSize: '1K', user: createHash('sha256').update('pixtaffy:synthetic-owner').digest('hex'), title: 'PixTaffy' });
   assert.equal(credit.keys[0], 'synthetic-job');
-  const key = byok(); await key.handler({ data: { model: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', config: { aspectRatio: '1:1' } } });
+  const key = byok(); const geminiReply = await key.handler({ data: { model: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', config: { aspectRatio: '1:1' } } });
+  assert.deepEqual(plain(geminiReply), { ...image, modelId: caps.NANO_BANANA_3_MODEL });
   assert.deepEqual(plain(key.calls[0]), { model: caps.NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: [{ text: '\n\n\nSynthetic\nDesign settings: {"aspectRatio":"1:1"}\nDesign context: {}' }] }], config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '1:1', imageSize: '1K' } } });
-  await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', prompt: 'Synthetic', config: { aspectRatio: '1:1' } } });
+  const routerReply = await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', prompt: 'Synthetic', config: { aspectRatio: '1:1' } } });
+  assert.deepEqual(plain(routerReply), image); assert.equal(key.stores.length, 0);
   assert.deepEqual(plain(key.calls[1]), { apiKey: 'synthetic-user-key', modelSlug: 'google/gemini-nano-banana-3', prompt: '\n\n\nSynthetic\nDesign settings: {"aspectRatio":"1:1"}\nDesign context: {}', aspectRatio: '1:1', imageSize: '1K', background: 'auto', title: 'PixTaffy' });
 });
 test('funded reference set participates in retry identity; BYOK source and every reference are forwarded', async () => {
@@ -173,10 +175,86 @@ test('shared chat core keeps exact no-reference body for omitted and empty refer
   assert.equal(bodies.length, 3);
 });
 
-test('saved NB3 OpenRouter key includes source even when the references field is omitted', async () => {
+test('saved NB3 OpenRouter key omits inputReferences when the references field is omitted', async () => {
   const key = byok();
   await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', action: 'refine', prompt: 'Synthetic', image } });
-  assert.deepEqual(plain(key.calls[0].inputReferences), ['data:image/png;base64,YQ==']);
+  assert.equal('inputReferences' in key.calls[0], false);
+  assert.equal(key.stores.length, 0);
+});
+
+const legacyPrompt = (action: string) => action === 'refine' ? [
+  'Edit the input image with minimal, localized changes. The supplied image is the source of truth.',
+  'Preserve composition, framing, subjects, poses, facial identity, layout, logos, lighting, typography, and illustration style unless the user explicitly asks to change them.',
+  'Preserve all existing text verbatim except the specific text the user asks to remove or replace.',
+  'Keep the canvas at 1:1. Do not resize, recompose, redraw, or restyle unrelated areas. Apply only the requested change.',
+  'User request: Synthetic',
+].join('\n\n') : '\n\n\nSynthetic\nDesign settings: {"aspectRatio":"1:1"}\nDesign context: {}\nUse the attached image as a style reference for a new composition.';
+
+for (const action of ['refine', 'style']) {
+  test(`legacy Gemini NB3 ${action} preserves source parts, base64/model reply and zero Storage writes`, async () => {
+    const key = byok();
+    const result = await key.handler({ data: { model: caps.NANO_BANANA_3_MODEL, action, prompt: 'Synthetic', config: { aspectRatio: '1:1' }, image } });
+    assert.deepEqual(plain(key.calls), [{ model: caps.NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: [{ text: legacyPrompt(action) }, { inlineData: { data: image.base64Data, mimeType: image.mimeType } }] }], config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: '1:1', imageSize: '1K' } } }]);
+    assert.deepEqual(plain(result), { ...image, modelId: caps.NANO_BANANA_3_MODEL });
+    assert.equal(key.stores.length, 0);
+  });
+  test(`legacy OpenRouter NB3 ${action} preserves exact Images wire, base64 reply and zero Storage writes`, async t => {
+    const wire: any[] = [], output = 'YQ=='.repeat(30);
+    t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+      wire.push({ url, body: options.body });
+      return new Response(JSON.stringify({ data: [{ b64_json: output, media_type: 'image/png' }] }));
+    });
+    const key = byok(generateOpenRouterImageCore);
+    const result = await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', action, prompt: 'Synthetic', config: { aspectRatio: '1:1' }, image } });
+    assert.deepEqual(plain(key.calls), [{ apiKey: 'synthetic-user-key', modelSlug: 'google/gemini-nano-banana-3', prompt: legacyPrompt(action), aspectRatio: '1:1', imageSize: '1K', background: 'auto', title: 'PixTaffy' }]);
+    assert.deepEqual(wire, [{ url: 'https://openrouter.ai/api/v1/images', body: JSON.stringify({ model: 'google/gemini-nano-banana-3', prompt: legacyPrompt(action), response_format: 'b64_json', resolution: '1K', aspect_ratio: '1:1' }) }]);
+    assert.deepEqual(plain(result), { base64Data: output, mimeType: 'image/png' });
+    assert.equal(key.stores.length, 0);
+  });
+}
+
+test('legacy oversized OpenRouter source bypasses the new opt-in payload guard', async () => {
+  const key = byok();
+  const result = await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', action: 'refine', prompt: 'Synthetic', image: { ...image, base64Data: 'A'.repeat(9_000_004) } } });
+  assert.equal(key.keys.length, 1); assert.equal(key.calls.length, 1);
+  assert.equal('inputReferences' in key.calls[0], false);
+  assert.deepEqual(plain(result), image); assert.equal(key.stores.length, 0);
+});
+
+for (const n of [0, 1, 13]) for (const provider of ['gemini', 'openrouter']) {
+  test(`opted-in ${provider} source plus ${n} references is source-first and URL-only`, async t => {
+    const source = { ...image, base64Data: 'Yg==' }, references = Array(n).fill(image);
+    const wire: any[] = [];
+    if (provider === 'openrouter') {
+      const png = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: '#ffffff80' } }).png().toBuffer();
+      t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+        assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+        wire.push(JSON.parse(options.body));
+        return new Response(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${png.toString('base64')}` } }] } }], usage: { cost: .01 } }));
+      });
+    }
+    const key = byok(provider === 'openrouter' ? generateOpenRouterImageCore : undefined);
+    const result = await key.handler({ data: { model: provider === 'gemini' ? caps.NANO_BANANA_3_MODEL : 'openrouter:google/gemini-nano-banana-3', action: 'refine', prompt: 'Synthetic', image: source, references } });
+    if (provider === 'gemini') assert.deepEqual(plain(key.calls[0].contents[0].parts.slice(1)), [source, ...references].map(ref => ({ inlineData: { data: ref.base64Data, mimeType: ref.mimeType } })));
+    else {
+      assert.equal(wire.length, 1);
+      assert.deepEqual(wire[0].messages[0].content.slice(1), [source, ...references].map(ref => ({ type: 'image_url', image_url: { url: `data:${ref.mimeType};base64,${ref.base64Data}` } })));
+    }
+    assert.equal(key.stores.length, 1); assert.equal(key.stores[0][0], 'synthetic-owner');
+    assert.match(result.storagePath, /^users\/synthetic-owner\/history\//);
+    assert.equal(result.base64Data, undefined); assert.ok(Buffer.byteLength(JSON.stringify(result)) < 64 * 1024);
+  });
+}
+
+for (const model of [caps.NANO_BANANA_3_MODEL, 'openrouter:google/gemini-nano-banana-3']) test(`opted-in ${model} rejects source plus 14 references and aggregate overflow before key lookup`, async () => {
+  for (const data of [
+    { image, references: Array(14).fill(image) },
+    { image: { ...image, base64Data: 'A'.repeat(4_500_000) }, references: [{ ...image, base64Data: 'A'.repeat(4_500_004) }] },
+  ]) {
+    const key = byok();
+    await assert.rejects(key.handler({ data: { model, ...data } }), /14 total|Combined input/);
+    assert.equal(key.keys.length, 0); assert.equal(key.calls.length, 0); assert.equal(key.stores.length, 0);
+  }
 });
 
 test('funded Brand Lock invalid billed chat settles actual cost and refunds without delivery', async t => {

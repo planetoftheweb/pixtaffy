@@ -8,6 +8,28 @@ const read = name => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'
 const storagePath = 'users/owner/history/server-job/server-image.png';
 const image = { imageUrl: `https://firebasestorage.googleapis.com/v0/b/test/o/${encodeURIComponent(storagePath)}?alt=media&token=synthetic`, storagePath, mimeType: 'image/png', hasAlpha: true };
 
+test('saved-key client omits references with Brand Lock off, opts in with empty lock and maps both reply protocols', async () => {
+  const source = read('services/userApiKeyService.ts');
+  const fragment = source.slice(source.indexOf('export async function generateWithUserKey('), source.indexOf('const source = async'));
+  const exports = {}, payloads = [];
+  let reply = { base64Data: 'YQ==', mimeType: 'image/png' };
+  vm.runInNewContext(ts.transpileModule(fragment, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+    exports, call: async (name, payload) => { assert.equal(name, 'generateWithUserKey'); payloads.push(JSON.parse(JSON.stringify(payload))); return reply; },
+    appendBrandLock: text => text, assertBrandInputBudget() {},
+  });
+  for (const sourceImage of [undefined, { base64Data: 'Yg==', mimeType: 'image/png' }]) {
+    const payload = { model: 'gemini-nano-banana-3', prompt: 'Synthetic', ...(sourceImage ? { image: sourceImage, action: 'refine' } : {}) };
+    const legacy = await exports.generateWithUserKey(payload);
+    assert.equal(legacy.imageUrl, 'data:image/png;base64,YQ==');
+    assert.deepEqual(payloads.at(-1), payload); assert.equal('references' in payloads.at(-1), false);
+    reply = image;
+    const stored = await exports.generateWithUserKey({ ...payload, brandLock: { references: [] } });
+    assert.deepEqual(payloads.at(-1).references, []);
+    assert.equal(stored.imageUrl, image.imageUrl); assert.ok(isOwnedStoredGeneration(stored, 'owner'));
+    reply = { base64Data: 'YQ==', mimeType: 'image/png' };
+  }
+});
+
 test('normal generation accepts only the authenticated owner Storage URL and rejects path or origin substitution', () => {
   assert.ok(isOwnedStoredGeneration(image, 'owner'));
   for (const result of [{ ...image, storagePath: 'users/stranger/history/image.png' }, { ...image, imageUrl: image.imageUrl.replace('googleapis.com', 'googleapis.com.evil.invalid') }, { ...image, imageUrl: 'data:image/png;base64,YQ==' }, { ...image, imageUrl: 'https://example.com/image.png' }]) assert.equal(isOwnedStoredGeneration(result, 'owner'), false);

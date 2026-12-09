@@ -212,8 +212,9 @@ export const generateWithUserKey = onCall(options, async request => {
   if (model === `openrouter:google/${NANO_BANANA_3_MODEL}` && action !== 'models' && (background === 'opaque' || background === 'transparent')) {
     throw new HttpsError('failed-precondition', 'Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   }
+  const optIn = request.data?.references !== undefined;
   const references = validateGenerationReferences(request.data?.references, model, image ? 1 : 0);
-  if (request.data?.references !== undefined || (image && model === `openrouter:google/${NANO_BANANA_3_MODEL}`)) assertInputPayloadBudget(request.data, [...(image ? [image] : []), ...references]);
+  if (optIn) assertInputPayloadBudget(request.data, [...(image ? [image] : []), ...references]);
   const key = await resolveUserApiKey(uid, model);
   if (!key) throw new HttpsError('failed-precondition', 'Configure a provider key in Settings.');
   try {
@@ -239,7 +240,7 @@ export const generateWithUserKey = onCall(options, async request => {
         const body = await response.json() as any;
         return (body.data || []).map((m: any) => ({ slug: m.id, name: m.name }));
       }
-      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, ...(references.length || ((request.data?.references !== undefined || model === `openrouter:google/${NANO_BANANA_3_MODEL}`) && image) ? { inputReferences: [...(image ? [`data:${image.mimeType};base64,${image.base64Data}`] : []), ...references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`)] } : {}), aspectRatio: config.aspectRatio, ...(model === `openrouter:google/${NANO_BANANA_3_MODEL}` ? { imageSize, background } : {}), title: 'PixTaffy' });
+      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, ...(optIn && (image || references.length) ? { inputReferences: [...(image ? [`data:${image.mimeType};base64,${image.base64Data}`] : []), ...references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`)] } : {}), aspectRatio: config.aspectRatio, ...(model === `openrouter:google/${NANO_BANANA_3_MODEL}` ? { imageSize, background } : {}), title: 'PixTaffy' });
       if (result.outputError) throw new Error('Image provider returned an unusable image.');
       base64Data = result.base64Data; mimeType = result.mimeType;
     } else if (model.startsWith('openai')) {
@@ -266,11 +267,11 @@ export const generateWithUserKey = onCall(options, async request => {
     } else {
       const isSvg = model === 'gemini-svg';
       const parts: any[] = [{ text: isSvg ? `${fullPrompt}\n${svg || ''}\nReturn only a complete SVG document, without scripts or external resources.` : fullPrompt }];
-      for (const reference of references) parts.push({ inlineData: { data: reference.base64Data, mimeType: reference.mimeType } });
       if (image?.base64Data) parts.push({ inlineData: { data: image.base64Data, mimeType: image.mimeType } });
+      for (const reference of references) parts.push({ inlineData: { data: reference.base64Data, mimeType: reference.mimeType } });
       const ai = new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1beta' } });
       const nb3Result = model === 'gemini-nano-banana-3'
-        ? request.data?.references !== undefined && background === 'auto'
+        ? optIn && background === 'auto'
           ? { modelId: NANO_BANANA_3_MODEL, response: await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts }], config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: config.aspectRatio || '1:1', imageSize } } }) }
           : await generateNanoBanana3Image(ai, { parts, aspectRatio: config.aspectRatio || '1:1', imageSize, background }) : undefined;
       if (nb3Result) actualModelId = nb3Result.modelId;
@@ -286,7 +287,7 @@ export const generateWithUserKey = onCall(options, async request => {
       base64Data = result?.data; mimeType = result?.mimeType || mimeType;
     }
     if (!base64Data) throw new Error('Missing image');
-    if ([NANO_BANANA_3_MODEL, `openrouter:google/${NANO_BANANA_3_MODEL}`].includes(model) && (image || references.length)) {
+    if (optIn && [NANO_BANANA_3_MODEL, `openrouter:google/${NANO_BANANA_3_MODEL}`].includes(model)) {
       return { ...await storeReferenceGeneration(uid, base64Data, mimeType), modelId: actualModelId };
     }
     return { base64Data, mimeType, ...(model === 'gemini-nano-banana-3' ? { modelId: actualModelId } : {}) };
