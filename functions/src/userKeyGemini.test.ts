@@ -93,6 +93,30 @@ test('opaque Interactions 400 falls back to NB3 generateContent on the same save
   assert.equal(mock.calls.length, 2);
 });
 
+for (const details of [[{ reason: 'FIELD_NOT_SUPPORTED' }], [{ reason: 'FIELD_NOT_SUPPORTED' }, { reason: 'INVALID_ARGUMENT' }]]) {
+  test(`opaque INVALID_ARGUMENT with ${details.length} detail reasons still falls back on the same key`, async t => {
+    const mock = setup(t);
+    mock.mockFetch(call => {
+      assert.ok(call.headers.get('x-goog-api-key') === dummyKey, 'Same synthetic key');
+      if (call.url.endsWith('/interactions')) {
+        return Response.json({ error: { status: 'INVALID_ARGUMENT', details } }, { status: 400 });
+      }
+      assert.match(call.url, /gemini-nano-banana-3:generateContent$/);
+      return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
+    });
+    assert.equal((await mock.run({ background: 'opaque' })).base64Data, image);
+    assert.equal(mock.calls.length, 2);
+  });
+}
+test('opaque recognized key rejection after an unknown detail prevents fallback', async t => {
+  const mock = setup(t);
+  mock.mockFetch(() => Response.json({ error: { status: 'INVALID_ARGUMENT',
+    details: [{ reason: 'FIELD_NOT_SUPPORTED' }, { reason: 'API_KEY_INVALID' }] } }, { status: 400 }));
+  await assert.rejects(() => mock.run({ background: 'opaque' }),
+    error => assertSafe(error, mock.logs, 400, 'failed-precondition', 'API_KEY_INVALID'));
+  assert.equal(mock.calls.length, 1);
+});
+
 test('opaque rejection near 479s bounds fallback SDK options by the remaining total budget', async t => {
   let now = 12000;
   t.mock.method(Date, 'now', () => now);

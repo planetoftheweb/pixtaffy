@@ -59,7 +59,10 @@ export async function generateNanoBanana3Image(ai: any, input: {
       const failure = error as { status?: number; message?: string; error?: any };
       let body = failure?.error?.error || failure?.error;
       try { body = JSON.parse(failure?.message || '')?.error || body; } catch { /* Ignore non-JSON provider text. */ }
-      const reason = (Array.isArray(body?.details) ? body.details.find((detail: any) => typeof detail?.reason === 'string')?.reason : undefined) || body?.status;
+      const providerCodes = new Set(['API_KEY_INVALID', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'INVALID_ARGUMENT',
+        'NOT_FOUND', 'FAILED_PRECONDITION', 'UNAVAILABLE', 'DEADLINE_EXCEEDED']);
+      const reason = [(Array.isArray(body?.details) ? body.details.find((detail: any) => providerCodes.has(detail?.reason))?.reason : undefined), body?.status]
+        .find(code => typeof code === 'string' && providerCodes.has(code));
       // Retry only schema/model rejection, never quota, timeout, local validation or billed output errors.
       if (input.background !== 'opaque' || !(failure?.status === 404
         || (failure?.status === 400 && reason === 'INVALID_ARGUMENT'))) throw error;
