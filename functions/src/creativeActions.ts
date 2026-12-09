@@ -148,7 +148,7 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     }
     return delivery.result as CreativeActionResult;
   };
-  // The model catalog allows one image, with no registered RGBA layer contract.
+  // The Images endpoint catalog allows one image, with no registered RGBA layer contract.
   // Reject before acquiring a claim or touching the ledger or system spend.
   if (route === 'credits' && !OPENROUTER_NB3_CAPABILITIES.splitLayers) throw new HttpsError('failed-precondition', CREDIT_LAYERS_LIMITATION);
   let cached = await deps.read(uid, input.idempotencyKey);
@@ -199,7 +199,9 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     }
     return result;
   } catch (error) {
-    if (!durable && reconciled) await deps.remove(uid, input.idempotencyKey, cached.storageGeneration);
+    // A takeover can fence this delete. Keep the winning delivery and the safe error.
+    // Other delete failures leave a recoverable claim rather than exposing Storage errors.
+    if (!durable && reconciled) await deps.remove(uid, input.idempotencyKey, cached.storageGeneration).catch(() => {});
     throw safeCreativeError(error);
   }
 }

@@ -118,7 +118,9 @@ test('Storage uses authenticated caller, flat deterministic names, URLs only and
   for (const output of first) assert.match(output.imageUrl, /^https:\/\/firebasestorage.googleapis.com\/v0\/b\/synthetic-bucket\/o\/users%2Fcaller/);
 });
 for (const field of ['generationId', 'versionId']) test(`reject unsafe ${field} path`, async () => {
-  assert.throws(() => validateCreativeRequest({ ...input, [field]: '../stranger' }, 'credits'), { code: 'invalid-argument' });
+  const request = await input();
+  assert.doesNotThrow(() => validateCreativeRequest(request, 'key'));
+  assert.throws(() => validateCreativeRequest({ ...request, [field]: '../stranger' }, 'key'), { code: 'invalid-argument' });
 });
 test('validates kinds, route, source limit, mime and count before any provider call', async () => {
   const request = await input();
@@ -177,6 +179,44 @@ test('takeover race has exactly one winner and one reconciliation', async () => 
 test('unexpired claim cannot be recovered early', async () => {
   const { deps, req, events } = await orphan(true); deps.now = () => 600000;
   await assert.rejects(runCreativeAction(req, 'key', deps), { code: 'unavailable' }); assert.deepEqual(events, ['enabled']);
+});
+test('stale failing worker cannot delete the takeover delivery or expose a Storage conflict', async () => {
+  const { deps, req, deliveries, output } = await setup();
+  let now = 1, finish!: () => void, started!: () => void;
+  deps.now = () => now;
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  let calls = 0;
+  deps.generate = async () => {
+    if (++calls === 1) { started(); await waiting; throw new Error('private provider detail'); }
+    return output;
+  };
+  const stale = runCreativeAction(req, 'key', deps);
+  const rejection = assert.rejects(stale, error => {
+    assert.equal((error as HttpsError).code, 'unavailable');
+    assert.doesNotMatch((error as Error).message, /private|Storage|412/);
+    return true;
+  });
+  await entered;
+  now += 600_001;
+  const winner = await runCreativeAction(req, 'key', deps);
+  const saved = structuredClone(deliveries.get(`caller:${req.data.idempotencyKey}`));
+  finish(); await rejection;
+  assert.deepEqual(deliveries.get(`caller:${req.data.idempotencyKey}`), saved);
+  assert.deepEqual(await runCreativeAction(req, 'key', deps), winner);
+  assert.equal(calls, 2);
+});
+test('claim cleanup outage preserves the original safe error and permits expired takeover', async () => {
+  const { deps, req, deliveries } = await setup();
+  deps.now = () => 1;
+  const generate = deps.generate, remove = deps.remove;
+  deps.generate = async () => { throw { status: 504 }; };
+  deps.remove = async () => { throw new Error('private Storage detail'); };
+  await assert.rejects(runCreativeAction(req, 'key', deps), { code: 'deadline-exceeded' });
+  assert.ok(deliveries.get(`caller:${req.data.idempotencyKey}`).attemptId);
+  deps.now = () => 600_002; deps.generate = generate; deps.remove = remove;
+  const result = await runCreativeAction(req, 'key', deps);
+  assert.deepEqual(await runCreativeAction(req, 'key', deps), result);
 });
 test('reconciliation failure retains checkpoint for another expired takeover', async () => {
   const { deps, req, events, deliveries } = await orphan(true);
