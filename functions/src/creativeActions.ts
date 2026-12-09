@@ -11,7 +11,7 @@ import { ensureStarterGrant, reserveCredits, commitReservation, releaseReservati
 import { creativePrice } from './pricing';
 import { removeCreativeClaim, readCreativeDelivery, writeCreativeDelivery } from './paidDelivery';
 import { generateOpenRouterImageCore, generateOpenRouterLayersCore } from './openRouterProvider';
-import { assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio, nb3NativeDimensionsMatch, isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from './geminiImageCapabilities';
+import { CREATIVE_HTTP_OPTIONS, assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio, nb3NativeDimensionsMatch, isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from './geminiImageCapabilities';
 
 export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale' | 'translate';
 export type CreativeActionRoute = 'credits' | 'key';
@@ -29,7 +29,7 @@ export interface CreativeActionResult {
   milliCreditsCharged?: number; balanceMilliCredits?: number; providerImageCount: number;
 }
 export const CREATIVE_CLAIM_LEASE_MS = 600_000;
-export const CREATIVE_HTTP_OPTIONS = { apiVersion: 'v1beta', timeout: 480000, headers: { 'Api-Revision': '2026-05-20' } };
+export { CREATIVE_HTTP_OPTIONS } from './geminiImageCapabilities';
 const OPENROUTER_API_KEY = defineSecret('OPENROUTER_API_KEY');
 export const TRANSLATE_LANGUAGES = ['es', 'fr', 'de', 'pt', 'ja', 'zh-Hans', 'en', 'ar', 'bn', 'cs', 'da', 'nl', 'fi', 'el', 'he', 'hi', 'hu', 'id', 'it', 'ko', 'ms', 'no', 'pl', 'ro', 'ru', 'sv', 'th', 'tr', 'uk', 'vi', 'zh-Hant'];
 export function buildTranslatePrompt(language: string, glossary: string[]): string {

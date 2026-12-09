@@ -135,6 +135,81 @@ export const clearUserApiKeys = onCall(options, async request => {
 // Only errors constructed here may carry provider metadata to the client or logs.
 // Never copy provider messages: they can echo keys, headers, or private prompts.
 class UserKeyProviderError extends HttpsError {}
+const GEMINI_PROVIDER_CODES = new Set([
+  'API_KEY_INVALID', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'INVALID_ARGUMENT',
+  'NOT_FOUND', 'FAILED_PRECONDITION', 'UNAVAILABLE', 'DEADLINE_EXCEEDED',
+]);
+function providerStatusError(provider: 'gemini' | 'openrouter', error: unknown): UserKeyProviderError | undefined {
+  const value = error as { status?: unknown; message?: unknown; error?: any } | null;
+  const status = value?.status;
+  if (typeof status !== 'number' || !Number.isInteger(status) || status < 400 || status > 599) return undefined;
+  // SDK errors may encode Google's error envelope as JSON in message.
+  // Extract only whitelisted codes, never provider text or arbitrary fields.
+  let body = value?.error?.error || value?.error;
+  if (provider === 'gemini' && typeof value?.message === 'string') {
+    try { body = JSON.parse(value.message)?.error || body; } catch { /* Non-JSON text is ignored. */ }
+  }
+  const providerCode = provider === 'gemini'
+    ? [(Array.isArray(body?.details) ? body.details.find((detail: any) => GEMINI_PROVIDER_CODES.has(detail?.reason))?.reason : undefined), body?.status]
+      .find(code => typeof code === 'string' && GEMINI_PROVIDER_CODES.has(code)) : undefined;
+  const name = provider === 'gemini' ? 'Google' : 'OpenRouter';
+  let code: HttpsError['code'] = 'invalid-argument';
+  let message = `${name} rejected this image request. Try a different image, prompt, or generation setting.`;
+  if (status === 401 || (status === 400 && providerCode === 'API_KEY_INVALID')) {
+    code = 'failed-precondition';
+    message = provider === 'gemini' ? 'Google rejected your saved Gemini key. Check the Gemini key in Settings.'
+      : 'OpenRouter rejected your saved API key. Check the OpenRouter key in Settings.';
+  } else if (status === 400 && providerCode === 'FAILED_PRECONDITION') {
+    code = 'failed-precondition';
+    message = 'Google cannot use this Gemini key or project for image generation. Check your project billing, location eligibility and model access.';
+  } else if (status === 403 || (status === 400 && providerCode === 'PERMISSION_DENIED')) {
+    code = 'permission-denied';
+    message = provider === 'openrouter'
+      ? 'OpenRouter blocked this image request due to access or content moderation restrictions. Check model access or try a different prompt or image.'
+      : `${name} denied access to this image request. Check your project permissions and model access.`;
+  } else if (status === 404 || (status === 400 && providerCode === 'NOT_FOUND')) {
+    code = 'failed-precondition';
+    message = provider === 'gemini'
+      ? 'Google could not access the requested model or image endpoint. Check model access and Interactions API revision availability for your Gemini project.'
+      : `${name} could not find the selected model. Check model access or select another model.`;
+  } else if (provider === 'openrouter' && status === 402) {
+    code = 'resource-exhausted';
+    message = 'Your OpenRouter account has insufficient credits. Check your OpenRouter balance and billing.';
+  } else if (status === 429 || (status === 400 && providerCode === 'RESOURCE_EXHAUSTED')) {
+    code = 'resource-exhausted';
+    message = `${name} hit a quota or rate limit. Check your provider balance or try again later.`;
+  } else if (status === 408 || status === 504 || (status === 400 && providerCode === 'DEADLINE_EXCEEDED')) {
+    code = 'deadline-exceeded';
+    message = `${name} timed out while processing this image. Try again in a moment.`;
+  } else if (status >= 500 || (status === 400 && providerCode === 'UNAVAILABLE')) {
+    code = 'unavailable';
+    message = `${name} image generation is temporarily unavailable. Wait a moment and try again.`;
+  }
+  return new UserKeyProviderError(code, message, { provider, providerStatus: status, ...(providerCode ? { providerCode } : {}) });
+}
+function geminiProviderError(error: unknown): UserKeyProviderError | undefined {
+  // SDK transport timeouts have no HTTP response. Normalize only known timeout types.
+  const value = error as { status?: unknown; name?: string; constructor?: { name?: string } } | null;
+  if (value?.status === undefined && (value?.name === 'AbortError' || value?.name === 'TimeoutError'
+    || value?.name === 'APIConnectionTimeoutError' || value?.constructor?.name === 'APIConnectionTimeoutError')) {
+    return new UserKeyProviderError('deadline-exceeded', 'Google timed out while processing this image. Try again in a moment.',
+      { provider: 'gemini', providerCode: 'DEADLINE_EXCEEDED' });
+  }
+  return providerStatusError('gemini', error);
+}
+function openRouterProviderError(error: unknown, action = 'generate'): UserKeyProviderError | undefined {
+  const mapped = providerStatusError('openrouter', error);
+  if (!mapped || action !== 'models') return mapped;
+  const messages: Partial<Record<HttpsError['code'], string>> = {
+    'invalid-argument': 'OpenRouter rejected the model-list request. Try loading the model list again.',
+    'failed-precondition': 'OpenRouter could not load the model list. Check your saved OpenRouter key and API access in Settings.',
+    'permission-denied': 'OpenRouter denied access to the model list. Check your OpenRouter account permissions and API access.',
+    'resource-exhausted': 'OpenRouter could not load the model list due to an account or rate limit. Check your OpenRouter balance and billing, or try again later.',
+    'deadline-exceeded': 'OpenRouter timed out while loading the model list. Try again in a moment.',
+    'unavailable': 'The OpenRouter model list is temporarily unavailable. Wait a moment and try again.',
+  };
+  return new UserKeyProviderError(mapped.code, messages[mapped.code]!, mapped.details);
+}
 async function openAIProviderError(response: Response): Promise<UserKeyProviderError> {
   const body = await response.json().catch(() => null) as any;
   const knownCodes = new Set([
@@ -206,6 +281,23 @@ export const generateWithUserKey = onCall(options, async request => {
     throw new HttpsError('invalid-argument', 'Unsupported model.');
   }
   if (!['generate', 'refine', 'style', 'models'].includes(action)) throw new HttpsError('invalid-argument', 'Unsupported operation.');
+  if (model === NANO_BANANA_3_MODEL) {
+    if (!config || typeof config !== 'object' || Array.isArray(config)) {
+      throw new HttpsError('invalid-argument', 'Invalid generation settings.');
+    }
+    if (config.aspectRatio !== undefined && config.aspectRatio !== null && config.aspectRatio !== '') {
+      const ratio = typeof config.aspectRatio === 'string'
+        ? config.aspectRatio.trim().replace(/[_xX×/]/g, ':').replace(/\s*:\s*/g, ':')
+        : config.aspectRatio;
+      const dimensions = typeof ratio === 'string' && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
+        ? ratio.split(':').map(Number) : [];
+      if (dimensions.length !== 2 || !dimensions.every(value => Number.isFinite(value) && value > 0)
+        || !Number.isFinite(dimensions[0] / dimensions[1]) || dimensions[0] / dimensions[1] <= 0) {
+        throw new HttpsError('invalid-argument', 'Use a valid positive width:height aspect ratio.');
+      }
+      config.aspectRatio = ratio;
+    }
+  }
   if (action === 'refine' && (typeof prompt !== 'string' || !prompt.trim())) {
     throw new HttpsError('invalid-argument', 'Enter the change you want to make before refining.');
   }
@@ -236,7 +328,7 @@ export const generateWithUserKey = onCall(options, async request => {
     if (model.startsWith('openrouter')) {
       if (action === 'models') {
         const response = await fetch('https://openrouter.ai/api/v1/models', { headers: { Authorization: `Bearer ${key}` } });
-        if (!response.ok) throw new Error('Provider failure');
+        if (!response.ok) throw openRouterProviderError({ status: response.status }, 'models');
         const body = await response.json() as any;
         return (body.data || []).map((m: any) => ({ slug: m.id, name: m.name }));
       }
@@ -292,12 +384,15 @@ export const generateWithUserKey = onCall(options, async request => {
     }
     return { base64Data, mimeType, ...(model === 'gemini-nano-banana-3' ? { modelId: actualModelId } : {}) };
   } catch (error) {
-    const safeError = error instanceof UserKeyProviderError ? error
-      : new HttpsError('internal', 'PixTaffy could not complete this generation. Try again.');
+    const mappedError = error instanceof UserKeyProviderError ? error
+      : model.startsWith('openrouter') ? openRouterProviderError(error)
+        : !model.startsWith('openai') ? geminiProviderError(error) : undefined;
+    const safeError = mappedError
+      || new HttpsError('internal', 'PixTaffy could not complete this generation. Try again.');
     warn('User-key generation failed', {
       provider: model.startsWith('openai') ? 'openai' : model.startsWith('openrouter') ? 'openrouter' : 'gemini',
       action, code: safeError.code,
-      ...(error instanceof UserKeyProviderError ? error.details as Record<string, unknown> : {}),
+      ...(mappedError ? mappedError.details as Record<string, unknown> : {}),
     });
     throw safeError;
   }

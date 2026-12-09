@@ -1,3 +1,4 @@
+export const CREATIVE_HTTP_OPTIONS = { apiVersion: 'v1beta', timeout: 480000, headers: { 'Api-Revision': '2026-05-20' } };
 export const NANO_BANANA_3_MODEL = 'gemini-nano-banana-3';
 export const GEMINI_EXTENDED_ASPECT_RATIOS = ['1:1', '1:4', '4:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:8', '8:1'] as const;
 export const GEMINI_IMAGE_SIZES = ['1K', '2K', '4K'] as const;
@@ -29,15 +30,15 @@ export const nearestGeminiAspectRatio = (source: string, ratios: readonly string
 // Adapt explicit Interactions backgrounds to the existing GenerateContent response parser.
 export async function generateTransparentGeminiImage(ai: any, input: {
   model: string; parts: any[]; aspectRatio: string; imageSize?: unknown; background?: 'opaque' | 'transparent'; systemPrompt?: string;
-}): Promise<any> {
+}, transport?: { headers?: Record<string, string>; timeout?: number; maxRetries?: number }): Promise<any> {
   if (!supportsGeminiTransparentBackground(input.model)) throw new Error('This model does not support transparent output.');
   if (input.parts.filter(part => part.inlineData).length > NB3_MAX_REFERENCE_IMAGES) throw new Error('At most 14 reference images are supported.');
   const response = await ai.interactions.create({
     model: input.model,
     input: interactionInputFromParts(input.parts),
     ...(input.systemPrompt?.trim() ? { system_instruction: input.systemPrompt.trim() } : {}),
-    response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: input.aspectRatio, image_size: normalizeGeminiImageSize(input.imageSize) },
-  });
+    response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: nearestGeminiAspectRatio(input.aspectRatio), image_size: normalizeGeminiImageSize(input.imageSize) },
+  }, transport);
   const outputs = response.outputs || response.steps?.flatMap((step: any) => step.content || []) || [];
   const image = response.output_image || outputs.find((output: any) => output.type === 'image');
   if (!image?.data || (image.mime_type && image.mime_type !== 'image/png')) throw new Error('Missing PNG image.');
@@ -49,7 +50,31 @@ export async function generateNanoBanana3Image(ai: any, input: {
   parts: any[]; aspectRatio: string; imageSize?: unknown; background?: string; systemPrompt?: string;
 }): Promise<{ response: any; modelId: string }> {
   if (input.background === 'transparent' || input.background === 'opaque') {
-    return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
+    // Reserve 30 seconds of the 540-second callable for work outside provider requests.
+    const startedAt = Date.now();
+    const totalBudgetMs = 510000;
+    try {
+      return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL },
+        { headers: CREATIVE_HTTP_OPTIONS.headers, timeout: CREATIVE_HTTP_OPTIONS.timeout, maxRetries: 0 }), modelId: NANO_BANANA_3_MODEL };
+    } catch (error) {
+      const failure = error as { status?: number; message?: string; error?: any };
+      let body = failure?.error?.error || failure?.error;
+      try { body = JSON.parse(failure?.message || '')?.error || body; } catch { /* Ignore non-JSON provider text. */ }
+      const providerCodes = new Set(['API_KEY_INVALID', 'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'INVALID_ARGUMENT',
+        'NOT_FOUND', 'FAILED_PRECONDITION', 'UNAVAILABLE', 'DEADLINE_EXCEEDED']);
+      const reason = [(Array.isArray(body?.details) ? body.details.find((detail: any) => providerCodes.has(detail?.reason))?.reason : undefined), body?.status]
+        .find(code => typeof code === 'string' && providerCodes.has(code));
+      // Permit opaque INVALID_ARGUMENT or endpoint fallback, never quota, timeout, local validation or billed output errors.
+      if (input.background !== 'opaque' || !(failure?.status === 404
+        || (failure?.status === 400 && reason === 'INVALID_ARGUMENT'))) throw error;
+      const remainingMs = Math.floor(totalBudgetMs - (Date.now() - startedAt));
+      if (remainingMs < 1000) throw error;
+      const response = await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: input.parts }],
+        config: { httpOptions: { timeout: Math.min(remainingMs, CREATIVE_HTTP_OPTIONS.timeout), retryOptions: { attempts: 1 } },
+          responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: nearestGeminiAspectRatio(input.aspectRatio), imageSize: normalizeGeminiImageSize(input.imageSize) },
+          ...(input.systemPrompt?.trim() ? { systemInstruction: input.systemPrompt.trim() } : {}) } });
+      return { response, modelId: NANO_BANANA_3_MODEL };
+    }
   }
   const candidates = [NANO_BANANA_3_MODEL, 'gemini-nano-banana-2.1', 'gemini-3-pro-image'];
   for (const [index, model] of candidates.entries()) {
