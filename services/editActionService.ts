@@ -28,3 +28,18 @@ export function buildObjectEditPrompt(target: EditTarget, edit: ObjectEdit): str
 
 export const creativeActionPriceLabel = (route: 'credits' | 'key' | null, size: '1K' | '2K' | '4K') =>
   route === 'key' ? (size === '1K' ? '$0.0336' : size === '2K' ? '$0.0504' : '$0.113') : `${size === '4K' ? 3 : 2} credits`;
+
+// Brand guideline analysis stores typography in visual style descriptions.
+// Read explicit font labels only, keeping unrelated art direction out of the picker.
+export function getBrandGuidelineFonts(...guidelines: (string | undefined)[]): string[] {
+  const fonts = new Set<string>();
+  for (const text of guidelines) {
+    for (const match of Array.from((text || '').matchAll(/(?:^|[\n.;])\s*(?:(?:primary|secondary|heading|body|brand)\s+)?(?:fonts?|font[- ]famil(?:y|ies)|typefaces?)\s*:\s*([^\n.;]+)/gi))) {
+      for (const value of match[1].split(/[,|]/)) {
+        const font = value.trim().replace(/^["']|["']$/g, '').trim();
+        if (font && font.length <= 100 && !/[\u0000-\u001f\u007f-\u009f<>]/.test(font)) fonts.add(font);
+      }
+    }
+  }
+  return Array.from(fonts);
+}

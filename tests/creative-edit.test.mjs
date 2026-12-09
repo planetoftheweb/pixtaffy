@@ -49,3 +49,23 @@ test('OpenRouter includes all references and preserves the no-reference body', a
   await assert.rejects(provider.generateOpenRouterImageCore({ ...input, inputReferences: [...refs, refs[0]] }), /14 total/);
   assert.equal(bodies.length, 2);
 });
+
+test('active guideline typography reaches the production Edit panel', () => {
+  assert.deepEqual(Array.from(prompts.getBrandGuidelineFonts('Brand look. Fonts: Acme Sans, "Acme Serif"; geometric shapes.', 'Heading font: Acme Sans\nBody font-family: Source Sans 3')), ['Acme Sans', 'Acme Serif', 'Source Sans 3']);
+  assert.deepEqual(Array.from(prompts.getBrandGuidelineFonts('Use bright colors and a serif look.')), []);
+  assert.deepEqual(Array.from(prompts.getBrandGuidelineFonts('Fonts: <script>, ' + 'x'.repeat(101))), []);
+  const display = readFileSync(new URL('../components/ImageDisplay.tsx', import.meta.url), 'utf8');
+  assert.match(display, /fonts=\{getBrandGuidelineFonts\(options.visualStyles.find\(style => style.id === generation.config.visualStyleId\)\?\.description, generation.config.customInstructions\)\}/);
+  const integration = display.slice(display.indexOf('id="image-edit-panel"'), display.indexOf('</EditPanel>'));
+  assert.doesNotMatch(integration, /Refine &amp; Recompose/);
+  assert.match(integration, /headerActions=\{<>/);
+  assert.equal((integration.match(/aria-label="Close refine panel"/g) || []).length, 1);
+  assert.match(integration, /fixed inset-x-0 bottom-0 sm:left-auto sm:right-4/);
+  assert.match(integration, /w-full sm:w-\[40rem\]/);
+  assert.match(integration, /rounded-t-2xl sm:rounded-2xl/);
+  assert.match(display, /window.innerWidth < 640\) return \{ x: 0, y: 0 \}/);
+  const panel = readFileSync(new URL('../components/EditPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /headerActions \|\| button\('Close edit'/);
+  assert.match(integration, /value=\{safeRefineModelId\}/);
+  assert.match(integration, /onChange=\{onModelChange\}/);
+});

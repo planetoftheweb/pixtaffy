@@ -1,4 +1,5 @@
 import { EditPanel, type CreativeResultHandler } from './EditPanel';
+import { getBrandGuidelineFonts } from '../services/editActionService';
 import { LayersPanel } from './LayersPanel';
 import type { CreativeActionRoute, GenerationLayerSet } from '../types';
 import { FOCUS_RING } from '../utils/focusRing';
@@ -404,6 +405,7 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   const clampRefinePanelOffset = useCallback((next: { x: number; y: number }) => {
     const panel = refinePanelRef.current;
     if (!panel) return next;
+    if (window.innerWidth < 640) return { x: 0, y: 0 };
 
     const rect = panel.getBoundingClientRect();
     const current = refinePanelOffsetRef.current;
@@ -2833,18 +2835,15 @@ ${version.svgCode}
                       id="image-edit-panel" ref={refinePanelRef}
                       role="dialog"
                       aria-label="Edit and recompose"
-                      className="fixed right-4 bottom-4 sm:top-4 sm:bottom-auto z-[131] w-[40rem] max-h-[85dvh] overflow-y-auto max-w-[calc(100vw-2rem)] bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] p-2 rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-black/50"
+                      className="fixed inset-x-0 bottom-0 sm:left-auto sm:right-4 sm:top-4 sm:bottom-auto z-[131] w-full sm:w-[40rem] max-h-[85dvh] overflow-y-auto sm:max-w-[calc(100vw-2rem)] bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-t-2xl sm:rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-black/50"
                       style={{ transform: `translate(${refinePanelOffset.x}px, ${refinePanelOffset.y}px)` }}
                       onClick={(e) => e.stopPropagation()}
                     >
                       {generation && version && <EditPanel generation={generation} version={version} route={creativeRoute} onResult={onCreativeResult}
-                        colors={getColors(generation.config.colorSchemeId)} onClose={() => setIsRefinePanelOpen(false)}>
-                      {/* Header with title + close. Matches dismissibility
-                          of the prompt-editor modal so the panel can be
-                          closed from inside itself as well as via the
-                          in-image Wand2 toggle or outside-click. */}
-                      <div className="flex items-center justify-between gap-2 px-1 pb-1.5">
-                        <div className="flex min-w-0 items-center gap-1">
+                        colors={getColors(generation.config.colorSchemeId)}
+                        fonts={getBrandGuidelineFonts(options.visualStyles.find(style => style.id === generation.config.visualStyleId)?.description, generation.config.customInstructions)}
+                        onClose={() => setIsRefinePanelOpen(false)}
+                        headerActions={<>
                           <button
                             type="button"
                             onPointerDown={handleRefinePanelDragStart}
@@ -2855,16 +2854,11 @@ ${version.svgCode}
                             onDoubleClick={resetRefinePanelOffset}
                             onKeyDown={handleRefinePanelMoveKeyDown}
                             aria-label="Move refine panel. Use arrow keys to move and Home to reset."
-                            className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 group/move relative h-7 w-7 shrink-0 touch-none cursor-grab active:cursor-grabbing inline-flex items-center justify-center rounded-md text-slate-400 hover:bg-gray-100 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-teal/70 dark:text-slate-500 dark:hover:bg-[#21262d] dark:hover:text-slate-200"
+                            className="hidden sm:inline-flex [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 group/move relative h-7 w-7 shrink-0 touch-none cursor-grab active:cursor-grabbing items-center justify-center rounded-md text-slate-400 hover:bg-gray-100 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-teal/70 dark:text-slate-500 dark:hover:bg-[#21262d] dark:hover:text-slate-200"
                           >
                             <GripVertical size={14} />
                             <Tip text="Drag to move · double-click to reset" />
                           </button>
-                          <span className="inline-flex items-center gap-1.5 truncate text-[12px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            <Wand2 size={12} className="shrink-0 text-brand-teal" />
-                            Refine &amp; Recompose
-                          </span>
-                        </div>
                         <button
                           type="button"
                           onClick={() => setIsRefinePanelOpen(false)}
@@ -2874,7 +2868,7 @@ ${version.svgCode}
                           <X size={14} />
                           <Tip text="Close refine panel" side="top" align="right" />
                         </button>
-                      </div>
+                        </>}>
                       <div className="px-1 pb-1 flex flex-wrap items-center gap-2">
                         <div className="min-w-[180px] flex-1">
                           <RichSelect
@@ -2914,7 +2908,7 @@ ${version.svgCode}
                             recomposeDisabled
                               ? 'bg-gray-100 dark:bg-[#21262d] text-slate-400 dark:text-slate-500 border-gray-200 dark:border-[#30363d] cursor-not-allowed opacity-50'
                               : 'bg-white dark:bg-[#161b22] text-slate-700 dark:text-slate-200 border-gray-200 dark:border-[#30363d] hover:bg-brand-teal hover:border-brand-teal hover:text-[#0d1117] shadow-sm'
-                          } ${FOCUS_RING}`}
+                          } [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${FOCUS_RING}`}
                           aria-label={`Recompose image from ${resizeSourceAspectRatio || 'current'} to ${resizeAspectLabel} while preserving style`}
                         >
                           {isResizingCanvas ? <RefreshCw size={12} className="animate-spin" /> : <Maximize2 size={12} />}

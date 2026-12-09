@@ -17,7 +17,7 @@ ctx.fillStyle = '#64748b'; ctx.fillRect(0, 420, 1024, 156);
 const original = canvas.toDataURL('image/png');
 ctx.clearRect(0, 0, 1024, 576); ctx.fillStyle = '#f1f5f9'; ctx.fillRect(380, 250, 180, 150); ctx.beginPath(); ctx.arc(565, 300, 45, 0, Math.PI * 2); ctx.stroke();
 const alpha = canvas.toDataURL('image/png');
-const initial = { id: 'synthetic-generation', createdAt: 1, folderId: 'inbox', modelId: 'openai-2.5', config: { prompt: 'Synthetic coffee poster', aspectRatio: '16:9', colorSchemeId: 'synthetic' }, currentVersionIndex: 0,
+const initial = { id: 'synthetic-generation', createdAt: 1, folderId: 'inbox', modelId: 'openai-2.5', config: { prompt: 'Synthetic coffee poster', aspectRatio: '16:9', colorSchemeId: 'synthetic', visualStyleId: 'synthetic-brand' }, currentVersionIndex: 0,
  versions: [{ id: 'synthetic-source', number: 1, label: 'Original', timestamp: 1, type: 'generation', imageData: original.split(',')[1], imageUrl: original, mimeType: 'image/png', modelId: 'openai-2.5' }] } as Generation;
 function Fixture() {
  const [generation, setGeneration] = useState(initial), [route, setRoute] = useState<CreativeActionRoute | null>('key'), [closed, setClosed] = useState(false), [slow, setSlow] = useState(false);
@@ -39,7 +39,7 @@ function Fixture() {
     <p className="text-[12px] mb-2">Whole image uses the existing refine pipeline and picker model.</p><label className="text-[12px]">Current model: GPT Image 2.5<textarea aria-label="Whole image prompt" className="block w-full min-h-11 p-2 bg-slate-800 rounded-lg text-sm" placeholder="Make the background darker" /></label>
    </EditPanel></div>}
   </div>
-  <details className="mt-8"><summary>Actual preview and version strip</summary><ImageDisplay generation={generation} creativeRoute={route} onCreativeResult={onResult} onRefine={() => {}} onAnalyzeRefinePrompt={async () => ''} onExpandRefinementPrompt={async () => ''} onResizeCanvasRefine={async () => {}} onDeleteRefinementVersion={async () => {}} isRefining={false} onCopy={() => {}} onDelete={() => {}} onVersionChange={index => setGeneration({ ...generation, currentVersionIndex: index })} selectedModel="openai-2.5" onModelChange={() => {}} resizeAspectRatios={[]} options={{ visualStyles: [], graphicTypes: [], brandColors: [], aspectRatios: [] } as any} /></details>
+  <details className="mt-8"><summary>Actual preview and version strip</summary><ImageDisplay generation={generation} creativeRoute={route} onCreativeResult={onResult} onRefine={() => {}} onAnalyzeRefinePrompt={async () => ''} onExpandRefinementPrompt={async () => ''} onResizeCanvasRefine={async () => {}} onDeleteRefinementVersion={async () => {}} isRefining={false} onCopy={() => {}} onDelete={() => {}} onVersionChange={index => setGeneration({ ...generation, currentVersionIndex: index })} selectedModel="openai-2.5" onModelChange={() => {}} resizeAspectRatios={[]} options={{ visualStyles: [{ id: 'synthetic-brand', name: 'Synthetic guideline', description: 'Fonts: Acme Sans, Acme Serif' }], graphicTypes: [], brandColors: [], aspectRatios: [] } as any} /></details>
  </main>;
 }
 createRoot(document.getElementById('root')!).render(<Fixture />);

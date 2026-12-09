@@ -10,8 +10,8 @@ import { creativeJobStore } from '../services/creativeJobStore';
 import type { CreativeActionRequest, CreativeActionResult, CreativeActionRoute, Generation, GenerationVersion } from '../types';
 
 export type CreativeResultHandler = (generationId: string, versionId: string, result: CreativeActionResult, metadata: NonNullable<GenerationVersion['editMetadata']>) => Promise<void>;
-export function EditPanel({ children, generation, version, route, onResult, onClose, colors = [], fonts = [], execute = runCreativeAction }: {
-  children: React.ReactNode; generation: Generation; version: GenerationVersion; route: CreativeActionRoute | null;
+export function EditPanel({ children, generation, version, route, onResult, onClose, colors = [], fonts = [], headerActions, execute = runCreativeAction }: {
+  children: React.ReactNode; headerActions?: React.ReactNode; generation: Generation; version: GenerationVersion; route: CreativeActionRoute | null;
   onResult?: CreativeResultHandler; onClose: () => void; colors?: string[]; fonts?: string[]; execute?: typeof runCreativeAction;
 }) {
   const [mode, setMode] = useState('Whole image');
@@ -69,7 +69,7 @@ export function EditPanel({ children, generation, version, route, onResult, onCl
     onKeyDown={e => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopPropagation();
       if ((e.target as HTMLElement).matches('input,textarea')) { (e.target as HTMLElement).blur(); e.currentTarget.focus(); }
       else if (selected) { setSelection({ point: null, strokes: [] }); setTarget(''); } else onClose(); }}>
-    <div className="flex items-center justify-between gap-2 mb-2"><strong>Edit</strong>{button('Close edit', 'Close', 'Close the Edit panel. Esc clears a field or selection first. Closing discards a running result; Google may still bill.', onClose, <X size={16} />)}</div>
+    <div className="flex items-center justify-between gap-2 mb-2"><strong>Edit</strong><div className="flex items-center gap-1">{headerActions || button('Close edit', 'Close', 'Close the Edit panel. Esc clears a field or selection first. Closing discards a running result; Google may still bill.', onClose, <X size={16} />)}</div></div>
     <div className="flex gap-1 mb-3" role="tablist" aria-label="Edit target mode">{['Whole image', 'Select', 'Describe'].map(m => <span key={m} className="relative flex-1"><button type="button" role="tab" aria-selected={mode === m} onClick={() => setMode(m)} className={`w-full min-h-11 focus-visible:ring-2 rounded-lg text-[12px] font-semibold ${mode === m ? 'bg-teal-600 text-white' : 'bg-slate-100 dark:bg-slate-800'}`}>{m}</button><Tip title={m} text={m === 'Whole image' ? 'Use the current refine model and recompose controls.' : `${gate || 'Nano Banana 3 targets one object and saves a new version.'} ${price} per edit.`} /></span>)}</div>
     {mode === 'Whole image' ? children : <div className="space-y-3">
       {mode === 'Select' ? <>
