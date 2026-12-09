@@ -126,7 +126,7 @@ for (const background of ['auto', 'opaque', 'transparent']) {
     const mock = setup(t);
     t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => { throw new Error('Invalid ratio must not reach key lookup'); });
     mock.mockFetch(() => { throw new Error('Invalid ratio must not reach a provider'); });
-    for (const aspectRatio of [16, {}, ['16:9'], false, 0, ' ', 'wide', '1:2:3', '0:1', '1:0', '-1:2', '1:Infinity', '16:9\n', `${'9'.repeat(400)}:1`]) {
+    for (const aspectRatio of [16, {}, ['16:9'], false, 0, ' ', 'wide', '1:2:3', '16xx9', '16//9', '0:1', '1:0', '-1:2', '1:Infinity', `${'9'.repeat(400)}:1`]) {
       await assert.rejects(() => mock.run({ background, config: { aspectRatio } }), (error: any) => {
         assert.equal(error.code, 'invalid-argument');
         assert.equal(error.message, 'Use a valid positive width:height aspect ratio.');
@@ -150,6 +150,41 @@ for (const background of ['auto', 'opaque', 'transparent']) {
         return Response.json({ outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] });
       });
       assert.equal((await mock.run({ background, config: { aspectRatio } })).base64Data, image);
+      assert.equal(mock.calls.length, 1);
+    });
+  }
+}
+
+for (const aspectRatio of ['16x9', '16/9', '16_9', '16X9', '16×9', ' 16 : 9 ', '16:9\n']) {
+  for (const [model, slot, background] of [
+    ['gemini', 'gemini', 'auto'],
+    ['gemini-nano-banana-3', 'gemini', 'opaque'],
+    ['gemini-nano-banana-3', 'gemini', 'transparent'],
+    ['openai-2.5', 'openai', 'auto'],
+    ['openrouter:google/gemini-nano-banana-3', 'openrouter', 'auto'],
+  ]) {
+    test(`callable normalizes legacy ratio ${JSON.stringify(aspectRatio)} for ${model} ${background}`, async t => {
+      const mock = setup(t, slot);
+      mock.mockFetch(call => {
+        if (slot === 'openai') {
+          assert.equal(call.body.size, '2048x1152');
+          return Response.json({ data: [{ b64_json: image }] });
+        }
+        if (slot === 'openrouter') {
+          assert.equal(call.body.aspect_ratio, '16:9');
+          return Response.json({ data: [{ b64_json: 'a'.repeat(100) }] });
+        }
+        if (background === 'auto') {
+          assert.equal(call.body.generationConfig.imageConfig.aspectRatio, '16:9');
+          return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
+        }
+        assert.equal(call.body.response_format.aspect_ratio, '16:9');
+        assert.ok(GEMINI_EXTENDED_ASPECT_RATIOS.includes(call.body.response_format.aspect_ratio));
+        assert.equal(call.body.response_format.background, background);
+        return Response.json({ outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] });
+      });
+      const result = await mock.run({ model, background, config: { aspectRatio } });
+      assert.equal(result.base64Data, slot === 'openrouter' ? 'a'.repeat(100) : image);
       assert.equal(mock.calls.length, 1);
     });
   }
