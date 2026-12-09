@@ -45,7 +45,7 @@ test('OpenRouter includes all references and preserves the no-reference body', a
   assert.deepEqual(JSON.parse(JSON.stringify(bodies[0])), { model: input.modelSlug, prompt: input.prompt, response_format: 'b64_json', resolution: '1K', aspect_ratio: '1:1' });
   const refs = Array(14).fill('data:image/png;base64,YQ==');
   await provider.generateOpenRouterImageCore({ ...input, inputReferences: refs });
-  assert.deepEqual(bodies[1].input_references, refs);
+  assert.deepEqual(bodies[1].input_references, refs.map(url => ({ type: 'image_url', image_url: { url } })));
   for (const field of ['mask', 'task', 'thinking', 'background']) assert.equal(field in bodies[1], false);
   await assert.rejects(provider.generateOpenRouterImageCore({ ...input, inputReferences: [...refs, refs[0]] }), /14 total/);
   assert.equal(bodies.length, 2);

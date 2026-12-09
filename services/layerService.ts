@@ -79,7 +79,7 @@ export function applyEditResult(generation: Generation, sourceId: string, output
   const aspectRatio = getSafeAspectRatioForModel('gemini-nano-banana-3',
     sourceRatio && keepsCanvas ? sourceRatio[0] : `${output.width}:${output.height}`, []);
   const version: import('../types').GenerationVersion = { id, number: Math.max(...generation.versions.map(v => v.number)) + 1,
-    label: metadata.action === 'upscale' ? 'Upscaled' : metadata.action === 'cutout' ? 'Cutout' : 'Edit', timestamp: Date.now(), type: 'refinement',
+    label: metadata.action === 'translate' ? (metadata.language === 'zh-Hans' || metadata.language === 'zh-Hant' ? metadata.language : metadata.language?.toUpperCase()) : metadata.action === 'upscale' ? 'Upscaled' : metadata.action === 'cutout' ? 'Cutout' : 'Edit', timestamp: Date.now(), type: 'refinement',
     imageData: '', imageUrl: output.imageUrl, imageStoragePath: output.storagePath, mimeType: output.mimeType,
     aspectRatio, parentVersionId: sourceId, modelId: 'gemini-nano-banana-3',
     hasAlpha: output.hasAlpha === true, editMetadata: { ...metadata } };

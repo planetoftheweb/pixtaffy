@@ -102,6 +102,7 @@ const normalizeVersion = (
     editMetadata: version.editMetadata ? { action: String(version.editMetadata.action).slice(0, 40),
       ...(version.editMetadata.target ? { target: String(version.editMetadata.target).slice(0, 300) } : {}),
       ...(version.editMetadata.hex ? { hex: String(version.editMetadata.hex).slice(0, 7) } : {}),
+      ...(version.editMetadata.language ? { language: String(version.editMetadata.language).slice(0, 20) } : {}),
       ...(version.editMetadata.font ? { font: String(version.editMetadata.font).slice(0, 100) } : {}) } : undefined,
     layers: normalizeLayerSet(version.layers),
     modelId: version.modelId ? normalizeLegacyModelId(version.modelId) : undefined,

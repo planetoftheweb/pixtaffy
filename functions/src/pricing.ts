@@ -163,7 +163,7 @@ export const AI_ASSIST_MILLICREDITS: Record<AiAssistAction, number> = {
 };
 
 export function creativePrice(kind: string, params: { layerCount?: number; imageSize: string }) {
-  if (!params || !['split_layers', 'edit_object', 'cutout', 'upscale'].includes(kind)
+  if (!params || !['split_layers', 'edit_object', 'cutout', 'upscale', 'translate'].includes(kind)
     || !(kind === 'upscale' ? ['2K', '4K'] : ['1K', '2K']).includes(params.imageSize)
     || (kind === 'split_layers' && (!Number.isInteger(params.layerCount) || params.layerCount! < 3 || params.layerCount! > 6))) throw new Error('Invalid creative action settings.');
   const count = kind === 'split_layers' ? params.layerCount! : 1;

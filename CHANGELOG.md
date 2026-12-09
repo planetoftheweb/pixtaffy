@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added the Nano Banana 3 creative suite: undoable layer versions with ZIP, layered PowerPoint and Build Studio export; tap/describe edits, exact palette recolor and named fonts; Brand Lock references and local palette checks; Gemini BYOK transparent cutouts and direct 2K/4K upscale; and slide-text translation from the preview, gallery selection or folder.
+- Translation creates language-labeled sibling versions while preserving the source, layout, fonts and colors. Search languages, keep glossary terms verbatim, see the full batch estimate, confirm batches inline in amber, and follow independent progress, safe partial failures and cancellation. Completed versions remain available; the provider may bill in-flight work after cancel. Translation costs 2 credits per image/language at 1K or 2K, or Gemini BYOK provider cost plus input/thinking.
+- Corrected OpenRouter Images reference transport to typed image_url parts and NB3 native canvas validation to tier pixel budgets and documented aspect dimensions, including extreme ratios. Credit masks, cutouts, explicit backgrounds and native upscale remain gated to Gemini BYOK. Defaults and saved presets are unchanged.
+
 - Added Nano Banana 3 (codename "Neon Banana") with 14 ratios, 1K/2K/4K sizes, transparent PNG, style references and refinement. Size costs are 2, 2 and 3 credits. Explicit Opaque and Transparent require your own Gemini key; credits and OpenRouter support Auto. Nano Banana 2.1 also gets 14 ratios. The default stays GPT Image 2.5 and saved presets are unchanged.
 
 

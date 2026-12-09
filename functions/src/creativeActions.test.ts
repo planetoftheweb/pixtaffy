@@ -675,7 +675,7 @@ for (const [width, height, outputWidth, outputHeight, tier] of [
     assert.deepEqual(await sharp(result[i].bytes).raw().toBuffer(), original);
   }
 });
-for (const [edge, tier] of [[1025, '1K'], [2049, '2K']] as const) test(`${tier} rejects an oversized ${edge}px native canvas`, async () => {
+for (const [edge, tier] of [[1100, '1K'], [2200, '2K']] as const) test(`${tier} rejects an oversized ${edge}px native canvas`, async () => {
   await assert.rejects(normalizeOpenRouterLayers(await nativeLayers(3, 'jpeg', edge, edge), 3, 2048, 2048, tier));
 });
 for (const failure of ['opaque', 'empty', 'missing-alpha', 'wrong-count', 'two', 'seven', 'dimensions', 'source-aspect', 'corrupt', 'truncated', 'url', 'mime', 'oversized', 'bad-base64']) test(`native layer validation rejects ${failure}`, async () => {
@@ -688,7 +688,7 @@ for (const failure of ['opaque', 'empty', 'missing-alpha', 'wrong-count', 'two',
   if (failure === 'two') { count = 2; images = images.slice(0, 2); }
   if (failure === 'seven') { count = 7; images = Array(7).fill(images[1]); }
   if (failure === 'dimensions') images[1] = `data:image/png;base64,${(await png(17, 9)).toString('base64')}`;
-  if (failure === 'source-aspect') width = 15;
+  if (failure === 'source-aspect') width = 9;
   if (failure === 'corrupt') images[1] = 'data:image/png;base64,AAAA';
   if (failure === 'truncated') images[1] = `data:image/png;base64,${(await png()).subarray(0, 24).toString('base64')}`;
   if (failure === 'url') images[1] = 'https://internal.invalid/image.png';
@@ -836,4 +836,100 @@ for (const imageSize of ['1K', '2K'] as const) for (const count of [3, 4, 5, 6])
   const result = await runCreativeAction(req, 'credits', deps);
   assert.equal(result.outputs.length, count); assert.equal(result.milliCreditsCharged, count * 2000);
   assert.equal(balance.value, 20000 - count * 2000);
+});
+
+for (const [width, height, outputWidth, outputHeight, tier] of [
+  [2048, 1152, 1344, 756, '1K'], [2048, 1152, 2720, 1530, '2K'],
+  [256, 2048, 352, 2816, '1K'], [256, 2048, 704, 5632, '2K'],
+  [2000, 1130, 1346, 754, '1K'], [256, 2048, 706, 5630, '2K'],
+] as const) test(`documented NB3 canvas ${outputWidth}x${outputHeight} ${tier} accepts native aspect and rounding without resizing`, async () => {
+  const images = await nativeLayers(3, 'png', outputWidth, outputHeight);
+  const layers = await normalizeOpenRouterLayers(images, 3, width, height, tier);
+  assert.equal(layers[0].width, outputWidth); assert.equal(layers[0].height, outputHeight);
+  assert.deepEqual(await sharp(layers[1].bytes).raw().toBuffer(), await sharp(Buffer.from(images[1].split(',')[1], 'base64')).raw().toBuffer());
+});
+for (const [width, height, tier] of [[2720, 1530, '1K'], [4096, 4096, '2K'], [8192, 1024, '1K']] as const) test(`rejects over-budget ${width}x${height} ${tier}`, async () => {
+  const { nb3NativeDimensionsMatch, nearestGeminiAspectRatio } = await import('./geminiImageCapabilities');
+  assert.equal(nb3NativeDimensionsMatch(width, height, nearestGeminiAspectRatio(`${width}:${height}`), tier), false);
+});
+
+test('translate validates allowlist, glossary sanitizing, length and total input capacity', async () => {
+  const request = { ...await input(), route: 'credits', kind: 'translate', params: { imageSize: '1K', language: 'es', glossary: ['Pix\u0000Taffy', 'Brand Name'] }, references: Array(13).fill((await input()).source) };
+  const valid = validateCreativeRequest(request, 'credits');
+  assert.deepEqual(valid.params.glossary, ['PixTaffy', 'Brand Name']);
+  for (const phrase of ['es', 'layout', 'fonts', 'colors', '"PixTaffy"', '"Brand Name"']) assert.ok(valid.params.prompt!.includes(phrase));
+  assert.equal(creativePrice('translate', valid.params).milliCredits, 2000);
+  request.references.push(request.references[0]); assert.throws(() => validateCreativeRequest(request, 'credits'), /14 total/);
+  request.references = [];
+  for (const language of ['xx', 'ES', '', undefined]) assert.throws(() => validateCreativeRequest({ ...request, params: { ...request.params, language } }, 'credits'));
+  for (const glossary of [Array(31).fill('term'), ['x'.repeat(501)], [42], 'term']) assert.throws(() => validateCreativeRequest({ ...request, params: { ...request.params, glossary } }, 'credits'));
+});
+
+async function translateSetup(route: 'key' | 'credits') {
+  const state = await editSetup(route);
+  state.req.data.kind = 'translate'; state.req.data.params = { imageSize: '1K', language: 'es', glossary: ['PixTaffy'] };
+  return state;
+}
+for (const route of ['credits', 'key'] as const) test(`translate ${route} one image uses existing settlement, URL storage and idempotent replay`, async () => {
+  const state = await translateSetup(route);
+  const result = await runCreativeAction(state.req, route, state.deps);
+  assert.equal(result.kind, 'translate'); assert.equal(result.outputs.length, 1);
+  assert.match(result.outputs[0].imageUrl, /^https:/); assert.equal('base64Data' in result.outputs[0], false);
+  assert.deepEqual(await runCreativeAction(state.req, route, state.deps), result);
+  assert.equal(state.events.filter(event => event === 'provider').length, 1);
+  assert.equal(state.events.filter(event => event === 'reserve').length, route === 'credits' ? 1 : 0);
+});
+
+test('translate credits capture actual typed source first plus brand references through shared core', async t => {
+  const state = await translateSetup('credits'); state.req.data.references = [state.req.data.source, state.req.data.source];
+  state.req.data.params.prompt = 'Brand Lock: exact #ABCDEF palette and Mona Sans font.';
+  const image = (await png()).toString('base64'); let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+    calls++; const body = JSON.parse(options.body);
+    assert.equal(body.model, 'google/gemini-nano-banana-3');
+    assert.deepEqual(body.input_references, [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
+    for (const phrase of ['es', 'layout', 'fonts', 'colors', '"PixTaffy"', '#ABCDEF', 'Mona Sans']) assert.ok(body.prompt.includes(phrase));
+    for (const field of ['mask', 'task', 'thinking', 'background']) assert.equal(field in body, false);
+    return new Response(JSON.stringify({ data: [{ b64_json: image, media_type: 'image/png' }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  state.deps.generateCredit = generateOpenRouterImageCore;
+  await runCreativeAction(state.req, 'credits', state.deps); assert.equal(calls, 1);
+});
+
+test('translate BYOK actual SDK uses image and text, medium thinking, v1beta and Api-Revision', async t => {
+  const state = await translateSetup('key'); let calls = 0;
+  const data = (await png()).toString('base64');
+  t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+    const request = new Request(url, options); const body: any = await request.json(); calls++;
+    assert.match(request.url, /v1beta\/interactions/); assert.equal(request.headers.get('Api-Revision'), '2026-05-20');
+    assert.equal(body.model, 'gemini-nano-banana-3'); assert.equal(body.input[0].type, 'image'); assert.equal(body.input[1].type, 'text');
+    assert.equal(body.generation_config.thinking_level, 'medium'); assert.equal(body.generation_config.image_config, undefined);
+    return new Response(JSON.stringify({ id: 'synthetic', steps: [{ type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data }] }] }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  state.deps.generate = creativeDependencies.generate;
+  await runCreativeAction(state.req, 'key', state.deps); assert.equal(calls, 1);
+});
+for (const reason of ['validation', 'timeout', 'provider'] as const) test(`translate ${reason} safely refunds while retaining billed provider spend`, async () => {
+  const state = await translateSetup('credits');
+  state.deps.generateCredit = async () => {
+    if (reason === 'timeout') throw { name: 'TimeoutError', message: 'secret provider body' };
+    if (reason === 'provider') throw Error('secret provider body');
+    return { base64Data: (await png(400, 400)).toString('base64'), mimeType: 'image/png', actualCostUsd: 0.04 } as any;
+  };
+  await assert.rejects(runCreativeAction(state.req, 'credits', state.deps), error => !String(error).includes('secret'));
+  assert.ok(state.events.includes('release'));
+  assert.equal(state.events.includes('spend'), reason === 'validation');
+  assert.equal(state.events.includes('unhold'), reason !== 'validation');
+});
+
+test('F2 funded ordinary edit captures typed source and references at actual shared Images fetch', async t => {
+  const state = await editSetup('credits'); state.req.data.references = [state.req.data.source];
+  state.deps.generateCredit = generateOpenRouterImageCore; let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+    calls++; const body = JSON.parse(options.body);
+    assert.deepEqual(body.input_references, [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
+    assert.equal(body.prompt, state.req.data.params.prompt);
+    return new Response(JSON.stringify({ data: [{ b64_json: (await png()).toString('base64'), media_type: 'image/png' }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  await runCreativeAction(state.req, 'credits', state.deps); assert.equal(calls, 1);
 });

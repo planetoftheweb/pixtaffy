@@ -73,12 +73,13 @@ export async function generateOpenRouterImageCore(input: {
   if (supportsTransparency && background === "transparent") {
     prompt = `${TRANSPARENCY_PROMPT_HINT}\n\n${prompt}`;
   }
+  // https://openrouter.ai/docs/api/api-reference/images/generate-an-image: typed image_url references.
   const baseBody: Record<string, unknown> = {
     model: input.modelSlug.replace(/^(google\/gemini-[a-z0-9.-]*-image)-preview$/i, '$1'),
     prompt,
     ...(isNB3 ? { response_format: 'b64_json' } : { output_format: "png" }),
     ...(input.user && !isNB3 ? { user: input.user } : {}),
-    ...(input.inputReferences?.length ? { input_references: input.inputReferences } : {}),
+    ...(input.inputReferences?.length ? { input_references: input.inputReferences.map(url => ({ type: 'image_url', image_url: { url } })) } : {}),
   };
   if (supportsTransparency && background !== "auto") {
     baseBody.background = background;

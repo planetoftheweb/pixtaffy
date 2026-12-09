@@ -1,3 +1,6 @@
+import { TranslatePanel } from './components/TranslatePanel';
+import { TranslateBatchProgress } from './components/TranslateBatchProgress';
+import { buildTranslateRequest, runTranslateBatch, translateRows, type TranslateItem, type TranslateRow } from './services/translateService';
 import { prepareCreativeSource, runCreativeAction } from './services/creativeActionService';
 import { sanitizeEditText } from './services/editActionService';
 import { activeBrand, emptyBrandLock, normalizeBrandLock, prepareBrandLock, resolveBrandReference, isBrandLockModel, appendBrandLock, downscaleBrandReference, brandUploadCacheKey, persistBrandUpload } from './services/brandLockService';
@@ -2966,8 +2969,10 @@ const App: React.FC = () => {
     const undo = (event: KeyboardEvent) => {
       if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== 'z') return;
       if ((event.target as HTMLElement)?.closest('input, textarea, [contenteditable="true"], [aria-label="Build Studio"]')) return;
-      const pending = layerUndoRef.current;
       const current = currentGenerationRef.current;
+      const translated = current?.versions.filter(version => version.editMetadata?.action === 'translate').at(-1);
+      const pending = layerUndoRef.current?.generationId === current?.id ? layerUndoRef.current
+        : translated && current ? { generationId: current.id, versionId: translated.id } : null;
       if (!pending || current?.id !== pending.generationId) return;
       event.preventDefault();
       const next = current.versions.find(v => v.id === pending.versionId)?.type === 'layers'
@@ -2980,6 +2985,57 @@ const App: React.FC = () => {
     window.addEventListener('keydown', undo);
     return () => window.removeEventListener('keydown', undo);
   }, [user]);
+  const [translateItems, setTranslateItems] = useState<TranslateItem[] | null>(null);
+  const [translateError, setTranslateError] = useState('');
+  const [translationRows, setTranslationRows] = useState<TranslateRow[]>([]);
+  const translateSources = useRef(new Map<string, Awaited<ReturnType<typeof prepareCreativeSource>>>());
+  const translationAbort = useRef<AbortController | null>(null);
+  const translationPreparation = useRef(0);
+  const translationStarting = useRef(false);
+  const openTranslate = async (generations: Generation[], sourceVersion?: GenerationVersion) => {
+    if (!generations.length) { setError('Select at least one image to translate.'); return; }
+    if (translationAbort.current && !translationAbort.current.signal.aborted) { setError('Finish or cancel the current translation batch first.'); return; }
+    const preparation = ++translationPreparation.current;
+    const items = generations.map(generation => ({ generationId: generation.id, versionId: (sourceVersion || generation.versions[generation.versions.length - 1]).id, imageSize: '2K' as const }));
+    setTranslateError('Preparing source images. No requests have been sent.'); setTranslateItems(items);
+    if (items.length > 20) { setTranslateError('Choose at most 20 images. Each target language adds one request per image.'); return; }
+    try {
+      const preparedItems: TranslateItem[] = [];
+      for (const item of items) {
+        const generation = generations.find(g => g.id === item.generationId)!;
+        const version = generation.versions.find(v => v.id === item.versionId)!;
+        const source = await prepareCreativeSource(await getVersionOriginalBlob(generation.id, version));
+        if (preparation !== translationPreparation.current) return;
+        translateSources.current.set(`${item.generationId}:${item.versionId}`, source);
+        preparedItems.push({ ...item, imageSize: source.imageSize });
+      }
+      await prepareActiveBrandLock(1);
+      if (preparation !== translationPreparation.current) return;
+      setTranslateItems(preparedItems); setTranslateError('');
+    } catch (error) { if (preparation === translationPreparation.current) setTranslateError(error instanceof Error ? error.message : 'The source could not be loaded. Try an image available on this device.'); }
+  };
+  const startTranslate = async (languages: string[], glossary: string[]) => {
+    if (!user || !translateItems || translationStarting.current) return;
+    const preparation = translationPreparation.current;
+    translationStarting.current = true; setTranslateError('Preparing Brand Lock. No requests have been sent.');
+    try {
+      const lock = await prepareActiveBrandLock(1);
+      if (preparation !== translationPreparation.current) return;
+      const rows = translateRows(translateItems, languages, makeRequestId('translate'));
+      const route = getApiKeyForModel('gemini-nano-banana-3') ? 'key' as const : 'credits' as const;
+      const requests = new Map(rows.map(row => [row.idempotencyKey, buildTranslateRequest(row,
+        translateSources.current.get(`${row.generationId}:${row.versionId}`)!.source, route, glossary, lock)]));
+      const controller = new AbortController(); translationAbort.current = controller;
+      setTranslateItems(null); setTranslationRows(rows);
+      await runTranslateBatch({ rows, signal: controller.signal, onProgress: setTranslationRows,
+        execute: row => runCreativeAction({ route, signal: controller.signal, request: requests.get(row.idempotencyKey)! }),
+        onResult: (row, result) => handleCreativeResult(row.generationId, row.versionId, result, { action: 'translate', language: row.language }),
+      });
+      if (translationAbort.current === controller) translationAbort.current = null;
+    } catch (error) { setTranslateError(error instanceof Error ? error.message : 'Unable to prepare translation.'); }
+    finally { translationStarting.current = false; }
+  };
+
   const handleLayersChange = async (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion = false, balanceMilliCredits?: number) => {
     const source = currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : historyRef.current.find(g => g.id === generationId);
     if (!source) throw new Error('The source generation is unavailable.');
@@ -3005,7 +3061,8 @@ const App: React.FC = () => {
   };
 
   const handleCreativeResult: CreativeResultHandler = async (generationId, versionId, result, metadata) => {
-    const source = currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : historyRef.current.find(g => g.id === generationId);
+    const source = historyRef.current.find(g => g.id === generationId)
+      || (currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : null);
     if (!source || result.outputs.length !== 1) throw new Error('The source or result is unavailable.');
     if (typeof result.balanceMilliCredits === 'number') setBillingState(current => current ? { ...current, balanceMilliCredits: result.balanceMilliCredits!, balanceCredits: result.balanceMilliCredits! / 1000 } : current);
     const next = applyEditResult(source, versionId, result.outputs[0], metadata);
@@ -5111,6 +5168,7 @@ const App: React.FC = () => {
                 brandLockControl={{ settings: brandLock, onChange: setBrandLock, ...activeBrandData, candidates: brandCandidates, folders, onUpload: uploadBrandReference }}
                 prepareBrandLock={prepareActiveBrandLock}
                 creativeRoute={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null}
+                onTranslate={(generation, version) => { void openTranslate([generation], version); }}
                 onCreativeResult={handleCreativeResult}
                 onLayersChange={handleLayersChange}
                 generation={currentGeneration}
@@ -5198,7 +5256,13 @@ const App: React.FC = () => {
                 You have {history.length.toLocaleString()} of {billingState.historyLimit.toLocaleString()} saved generations. Export anything you want to keep before the oldest complete entries roll off.
               </div>
             )}
+            {translateItems && <TranslatePanel items={translateItems} route={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null} error={translateError} onClose={() => { translationPreparation.current++; setTranslateItems(null); }} onStart={(languages, glossary) => { void startTranslate(languages, glossary); }} />}
+            {translationRows.length > 0 && <TranslateBatchProgress rows={translationRows} onCancel={() => {
+              if (translationRows.some(row => row.state === 'running' || row.state === 'queued')) translationAbort.current?.abort();
+              else setTranslationRows([]);
+            }} />}
             <RecentGenerations
+              onTranslate={generations => { void openTranslate(generations); }}
               hasPreviewAbove={!!currentGeneration || hasRunningGenerationJobs || history.length === 0}
               toolbarCollapsed={isToolbarCollapsed}
               history={history}

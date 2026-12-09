@@ -9,6 +9,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import * as caps from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { getPaidModelPrice } from './pricing';
+import { generateOpenRouterImageCore } from './openRouterProvider';
 import { assertInputPayloadBudget, validateGenerationReferences } from './paidAi';
 
 const image = { base64Data: 'YQ==', mimeType: 'image/png' };
@@ -20,7 +21,7 @@ function evaluate(source: string, globals: Record<string, unknown>) {
 }
 const common = { ...caps, HttpsError, normalizeLegacyModelId, assertInputPayloadBudget, validateGenerationReferences, createHash, normalizeOpenAIImageBackground: (v: unknown) => v, onCall: (_o: unknown, handler: unknown) => handler };
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
-function funded() {
+function funded(core?: typeof generateOpenRouterImageCore) {
   const calls: any[] = [], reservations: any[] = [], keys: string[] = [], events: string[] = [];
   const text = read('paidAi');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithCredits =')).split(/\nexport /)[0], {
@@ -30,20 +31,20 @@ function funded() {
     enforceRateLimit: async () => {}, assertModelEnabled: async () => {}, ensureStarterGrant: async () => {},
     reserveCredits: async (input: unknown) => { reservations.push(input); return { reservationId: 'synthetic', balanceMilliCredits: 10000 }; },
     reserveSpendCapacity: async () => { events.push('hold'); }, releaseSpendCapacity: async () => {},
-    generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); return { ...image, actualCostUsd: .01, usage: null, providerRequestId: 'synthetic' }; },
+    generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); if (core) return core(input as any); return { ...image, actualCostUsd: .01, usage: null, providerRequestId: 'synthetic' }; },
     supportsOpenAIBackground: () => false, writePaidDeliveryWithRetry: async () => { events.push('delivery'); },
     recordSpend: async () => { events.push('spend'); }, settleDeliveryWithRetry: async () => { events.push('settle'); },
     releaseReservation: async () => {}, logger: { error() {} },
   }).generateWithCredits;
   return { handler, calls, reservations, keys, events };
 }
-function byok() {
+function byok(core?: typeof generateOpenRouterImageCore) {
   const calls: any[] = [], keys: string[] = [];
   const text = read('userApiKeys');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithUserKey ='), text.indexOf('// Admin tables cannot')), {
     ...common, options: {}, enabled: async () => 'synthetic-owner',
     resolveUserApiKey: async (_uid: string, model: string) => { keys.push(model); return 'synthetic-user-key'; },
-    generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); return image; },
+    generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); return core ? core(input as any) : image; },
     GoogleGenAI: class { models = { generateContent: async (request: unknown) => { calls.push(request); return { candidates: [{ content: { parts: [{ inlineData: { data: image.base64Data, mimeType: image.mimeType } }] } }] }; } }; },
     UserKeyProviderError: class extends Error {}, warn() {},
   }).generateWithUserKey;
@@ -127,4 +128,40 @@ test('generation aggregate byte boundaries reject before reservations, key looku
   assert.doesNotThrow(() => assertInputPayloadBudget('x'.repeat(9_499_998), []));
   assert.throws(() => assertInputPayloadBudget('x'.repeat(9_499_999), []), /Combined input/);
   assert.throws(() => assertInputPayloadBudget('漢'.repeat(3_200_000), []), /Combined input/);
+});
+
+
+test('funded Brand Lock generation and saved OpenRouter key edits capture typed references through the shared Images core', async t => {
+  const bodies: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+    bodies.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ data: [{ b64_json: 'YQ=='.repeat(30), media_type: 'image/png' }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  const credit = funded(generateOpenRouterImageCore);
+  await credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', idempotencyKey: 'synthetic-wire', references: [image, image] } });
+  const key = byok(generateOpenRouterImageCore);
+  await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', action: 'refine', prompt: 'Synthetic', image, references: Array(13).fill(image) } });
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].input_references.length, 2); assert.equal(bodies[1].input_references.length, 14);
+  for (const body of bodies) {
+    assert.ok(body.input_references.every((part: any) => part.type === 'image_url' && part.image_url.url === 'data:image/png;base64,YQ=='));
+    for (const field of ['mask', 'task', 'thinking', 'background']) assert.equal(field in body, false);
+  }
+});
+
+test('shared Images core keeps exact no-reference body for omitted and empty references, accepts 14 and rejects 15', async t => {
+  const bodies: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+    bodies.push(options.body);
+    return new Response(JSON.stringify({ data: [{ b64_json: 'YQ=='.repeat(30), media_type: 'image/png' }] }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  const input = { apiKey: 'synthetic', modelSlug: 'google/gemini-nano-banana-3', prompt: 'Synthetic' };
+  await generateOpenRouterImageCore(input); await generateOpenRouterImageCore({ ...input, inputReferences: [] });
+  assert.equal(bodies[0], JSON.stringify({ model: input.modelSlug, prompt: input.prompt, response_format: 'b64_json', resolution: '1K', aspect_ratio: '1:1' }));
+  assert.equal(bodies[1], bodies[0]);
+  const refs = Array.from({ length: 14 }, (_, i) => `data:image/png;base64,${i === 0 ? 'YQ==' : 'Yg=='}`);
+  await generateOpenRouterImageCore({ ...input, inputReferences: refs });
+  assert.deepEqual(JSON.parse(bodies[2]).input_references, refs.map(url => ({ type: 'image_url', image_url: { url } })));
+  await assert.rejects(generateOpenRouterImageCore({ ...input, inputReferences: [...refs, refs[0]] }), /14 total/);
+  assert.equal(bodies.length, 3);
 });

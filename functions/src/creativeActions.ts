@@ -11,14 +11,14 @@ import { ensureStarterGrant, reserveCredits, commitReservation, releaseReservati
 import { creativePrice } from './pricing';
 import { removeCreativeClaim, readCreativeDelivery, writeCreativeDelivery } from './paidDelivery';
 import { generateOpenRouterImageCore, generateOpenRouterLayersCore } from './openRouterProvider';
-import { assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio } from './geminiImageCapabilities';
+import { assertNb3InputImageCount, NANO_BANANA_3_MODEL, interactionInputFromParts, nearestGeminiAspectRatio, nb3NativeDimensionsMatch } from './geminiImageCapabilities';
 
-export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale';
+export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale' | 'translate';
 export type CreativeActionRoute = 'credits' | 'key';
 export interface CreativeActionRequest {
   kind: CreativeActionKind; route: CreativeActionRoute; idempotencyKey: string; generationId: string; versionId: string;
   source: { base64Data: string; mimeType: string };
-  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string };
+  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string; language?: string; glossary?: string[] };
   references?: { base64Data: string; mimeType: string }[];
 }
 export interface CreativeActionOutput {
@@ -31,10 +31,14 @@ export interface CreativeActionResult {
 export const CREATIVE_CLAIM_LEASE_MS = 600_000;
 export const CREATIVE_HTTP_OPTIONS = { apiVersion: 'v1beta', timeout: 480000, headers: { 'Api-Revision': '2026-05-20' } };
 const OPENROUTER_API_KEY = defineSecret('OPENROUTER_API_KEY');
+export const TRANSLATE_LANGUAGES = ['es', 'fr', 'de', 'pt', 'ja', 'zh-Hans', 'en', 'ar', 'bn', 'cs', 'da', 'nl', 'fi', 'el', 'he', 'hi', 'hu', 'id', 'it', 'ko', 'ms', 'no', 'pl', 'ro', 'ru', 'sv', 'th', 'tr', 'uk', 'vi', 'zh-Hant'];
+export function buildTranslatePrompt(language: string, glossary: string[]): string {
+  return `Translate all visible slide text into ${language}. Preserve the layout, positions, fonts, font sizes, colors, imagery and canvas composition. Fit the translated text into the original text areas. Keep these glossary terms verbatim and untranslated: ${glossary.map(term => JSON.stringify(term)).join(', ') || '(none)'}. Return exactly one full-canvas image.`;
+}
 const retryError = () => new HttpsError('unavailable', 'The provider did not return valid registered PNG layers. Your credits were returned. Try again.');
 
 export function validateCreativeRequest(data: any, route: CreativeActionRoute): CreativeActionRequest {
-  if (!data || !['split_layers', 'edit_object', 'cutout', 'upscale'].includes(data.kind) || data.route !== route) throw new HttpsError('invalid-argument', 'Unsupported creative action.');
+  if (!data || !['split_layers', 'edit_object', 'cutout', 'upscale', 'translate'].includes(data.kind) || data.route !== route) throw new HttpsError('invalid-argument', 'Unsupported creative action.');
   for (const id of [data.generationId, data.versionId]) {
     if (typeof id !== 'string' || !/^[a-z0-9_-]{1,128}$/i.test(id)) throw new HttpsError('invalid-argument', 'Invalid image identity.');
   }
@@ -50,6 +54,16 @@ export function validateCreativeRequest(data: any, route: CreativeActionRoute): 
     return text;
   };
   const params: CreativeActionRequest['params'] = { imageSize: data.params.imageSize };
+  if (data.kind === 'translate') {
+    if (!TRANSLATE_LANGUAGES.includes(data.params.language)) throw new HttpsError('invalid-argument', 'Choose a supported target language.');
+    params.language = data.params.language;
+    if (data.params.glossary !== undefined && (!Array.isArray(data.params.glossary) || data.params.glossary.length > 30
+      || data.params.glossary.some((term: unknown) => typeof term !== 'string') || data.params.glossary.join(',').length > 500)) throw new HttpsError('invalid-argument', 'Use at most 30 glossary terms and 500 characters.');
+    params.glossary = (data.params.glossary || []).map((term: string) => term.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim()).filter(Boolean);
+    params.prompt = buildTranslatePrompt(params.language!, params.glossary!);
+    // The client appends the active Brand Lock constraints to this validated base prompt.
+    if (data.params.prompt) params.prompt += ' ' + clean(data.params.prompt, 2000);
+  }
   if (data.kind === 'split_layers') params.layerCount = data.params.layerCount;
   if (data.kind === 'edit_object' || data.kind === 'cutout') params.prompt = clean(data.params.prompt, 2000);
   if (data.params.hex !== undefined) {
@@ -76,7 +90,7 @@ export function validateCreativeRequest(data: any, route: CreativeActionRoute): 
   try { assertNb3InputImageCount(1 + (params.mask ? 1 : 0) + references.length); }
   catch { throw new HttpsError('invalid-argument', 'Nano Banana 3 allows 14 total input images, including the source and mask.'); }
   assertInputPayloadBudget(data, [data.source, ...(params.mask ? [params.mask] : []), ...references]);
-  if (references.length && data.kind !== 'edit_object') throw new HttpsError('invalid-argument', 'References are supported for object edits only.');
+  if (references.length && !['edit_object', 'translate'].includes(data.kind)) throw new HttpsError('invalid-argument', 'References are supported for object edits only.');
   // Copy only the contract. Client uid, path and provider fields are never trusted.
   return { kind: data.kind, route, idempotencyKey: data.idempotencyKey, generationId: data.generationId,
     versionId: data.versionId, source: { base64Data: data.source.base64Data, mimeType: data.source.mimeType },
@@ -137,7 +151,7 @@ export function buildFundedLayersPrompt(request: CreativeActionRequest): string 
 }
 
 export async function normalizeOpenRouterLayers(images: unknown, count: number, width: number, height: number, imageSize: '1K' | '2K') {
-  const maxEdge = imageSize === '1K' ? 1024 : 2048;
+  const aspect = nearestGeminiAspectRatio(`${width}:${height}`);
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) throw retryError();
   if (!Array.isArray(images) || count < 3 || count > 6 || images.length !== count) throw retryError();
   const layers = [];
@@ -153,10 +167,9 @@ export async function normalizeOpenRouterLayers(images: unknown, count: number, 
       const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
       const meta = await image.metadata();
       if (meta.format !== match[1].toLowerCase() || meta.pages && meta.pages !== 1
-        || !meta.width || !meta.height || Math.max(meta.width, meta.height) > maxEdge) throw retryError();
+        || !meta.width || !meta.height || !nb3NativeDimensionsMatch(meta.width, meta.height, aspect, imageSize)) throw retryError();
       // Allow pixel rounding across resolution tiers while preserving full-canvas registration.
-      if (Math.abs((meta.width / meta.height) / (width / height) - 1) > 0.005
-        || layers.length && (meta.width !== layers[0].width || meta.height !== layers[0].height)) throw retryError();
+      if (layers.length && (meta.width !== layers[0].width || meta.height !== layers[0].height)) throw retryError();
       // Inspect native alpha before adding an opaque alpha channel to the background.
       const { data, info } = await image.clone().toColourspace('srgb').ensureAlpha().raw().toBuffer({ resolveWithObject: true });
       if (index > 0) {
@@ -212,11 +225,12 @@ export async function parseCreativeOutputs(response: any, request: CreativeActio
       const scale = request.params.imageSize === '4K' ? (patches <= 2048 ? 4 : 2) : (patches <= 2048 ? 2 : 1);
       if (info.width !== width * scale || info.height !== height * scale) throw retryError();
     } else if (request.params.mask && (info.width !== width || info.height !== height)) throw retryError();
-    else if (Math.max(info.width, info.height) > (request.params.imageSize === '1K' ? 2048 : 4096)) throw retryError();
+    else if (request.kind === 'translate' && !nb3NativeDimensionsMatch(info.width, info.height, nearestGeminiAspectRatio(`${width}:${height}`), request.params.imageSize)) throw retryError();
+    else if (request.kind !== 'translate' && Math.max(info.width, info.height) > (request.params.imageSize === '1K' ? 2048 : 4096)) throw retryError();
     return [{ bytes, width: info.width, height: info.height, hasAlpha: !!meta.hasAlpha && transparent }];
   } catch { throw retryError(); }
 }
-export const creativeActions = Object.fromEntries(['split_layers', 'edit_object', 'cutout', 'upscale'].map(kind => [kind,
+export const creativeActions = Object.fromEntries(['split_layers', 'edit_object', 'cutout', 'upscale', 'translate'].map(kind => [kind,
   { validate: validateCreativeRequest, price: creativePrice, buildInteraction: buildNb3Interaction, parseOutputs: kind === 'split_layers' ? parseLayerOutputs : parseCreativeOutputs }]));
 
 export async function storeCreativeOutputs(uid: string, request: CreativeActionRequest, layers: Awaited<ReturnType<typeof parseLayerOutputs>>, bucket = getStorage().bucket()): Promise<CreativeActionOutput[]> {
@@ -291,7 +305,7 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     return delivery.result as CreativeActionResult;
   };
   // Unverified native operations remain gated before claims or billing.
-  if (route === 'credits' && (!['edit_object', 'split_layers'].includes(input.kind) || input.params.mask)) throw new HttpsError('failed-precondition',
+  if (route === 'credits' && (!['edit_object', 'split_layers', 'translate'].includes(input.kind) || input.params.mask)) throw new HttpsError('failed-precondition',
     input.params.mask ? 'Brush masks need your own Gemini key in Settings.' : 'Cutouts and upscales need your own Gemini key in Settings.');
   const source = await validateCreativePixels(input);
   let cached = await deps.read(uid, input.idempotencyKey);

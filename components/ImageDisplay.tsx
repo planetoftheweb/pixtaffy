@@ -10,7 +10,7 @@ import { FOCUS_RING } from '../utils/focusRing';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Generation, GenerationVersion, BrandColorDefinition, VisualStyleDefinition, GraphicTypeDefinition, AspectRatioDefinition, INBOX_FOLDER_ID } from '../types';
-import { Download, RefreshCw, Send, Image as ImageIcon, Copy, Link, Trash2, ChevronDown, ChevronLeft, ChevronRight, Layers, FileImage, Code, Play, Pause, FileCode, Info, X, Globe, Wand2, Maximize, Maximize2, Minimize, GitCompare, Plus, Expand, ScanSearch, Check, Star, Film, Sparkles, GripVertical } from 'lucide-react';
+import { Download, RefreshCw, Send, Languages, Image as ImageIcon, Copy, Link, Trash2, ChevronDown, ChevronLeft, ChevronRight, Layers, FileImage, Code, Play, Pause, FileCode, Info, X, Globe, Wand2, Maximize, Maximize2, Minimize, GitCompare, Plus, Expand, ScanSearch, Check, Star, Film, Sparkles, GripVertical } from 'lucide-react';
 import { useConfirmAction } from '../hooks/useConfirmAction';
 import { createBlobUrlFromImage } from '../services/imageSourceService';
 import { getCachedImageBlob, getCachedImageBlobUrl } from '../services/imageCache';
@@ -50,6 +50,7 @@ interface ImageDisplayProps {
   activeFonts?: string[];
   brandLockControl?: BrandLockControlProps;
   prepareBrandLock?: (source?: number, mask?: number) => Promise<BrandLockPayload | undefined>;
+  onTranslate?: (generation: Generation, version: GenerationVersion) => void;
   creativeRoute?: CreativeActionRoute | null;
   onCreativeResult?: CreativeResultHandler;
   onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion?: boolean, balanceMilliCredits?: number) => void | Promise<void>;
@@ -168,6 +169,7 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   onNavigateToGeneration,
   toolbarCollapsed = false,
   onOpenBuildStudio,
+  onTranslate,
   creativeRoute = null,
   onCreativeResult,
   onLayersChange,
@@ -3108,6 +3110,10 @@ ${version.svgCode}
 
               {/* Build Studio — turn this image into a sequential reveal
                   animation (draw boxes, zoom/fade-in tour) and export MP4. */}
+              <ActionButton onClick={() => { if (generation && version) onTranslate?.(generation, version); }} tooltip="Translate text"
+                description={creativeRoute ? 'Nano Banana 3 preserves layout, fonts and colors. 2 credits per image and language at 1K or 2K. Choose languages and see the total before spending.' : 'Translate with Nano Banana 3. Sign in with credits or your own Gemini key. 2 credits per image and language at 1K or 2K.'}>
+                <Languages size={18} />
+              </ActionButton>
               <ActionButton onClick={() => { if (creativeRoute) setLayersOpen(true); }} tooltip="Split into layers"
                 description={creativeRoute ? 'Nano Banana 3 separates this image into 3 to 6 editable PNG layers. Choose a count and see the price before confirming.' : 'Split into layers with Nano Banana 3. Needs a PixTaffy account with credits or your own Gemini key.'}>
                 <Layers size={18} />

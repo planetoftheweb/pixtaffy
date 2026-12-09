@@ -202,6 +202,7 @@ interface RecentGenerationsMarkRef {
 }
 
 interface RecentGenerationsProps {
+  onTranslate?: (generations: Generation[]) => void;
   history: Generation[];
   onSelect: (gen: Generation) => void;
   onDelete: (generationId: string) => void;
@@ -282,7 +283,7 @@ interface RecentGenerationsProps {
 }
 
 export const RecentGenerations: React.FC<RecentGenerationsProps> = ({
-  history, 
+  history, onTranslate,
   onSelect,
   onDelete,
   options,
@@ -2241,6 +2242,11 @@ export const RecentGenerations: React.FC<RecentGenerationsProps> = ({
             row. Portal hints stay visible at the viewport edges and cannot
             add horizontal overflow, even while hidden. */}
         <div className="flex flex-wrap sm:flex-nowrap min-w-0 max-w-full items-center gap-1.5">
+          <button type="button" className="focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal relative min-h-11 min-w-11 rounded-lg px-3 text-[12px] font-semibold text-brand-teal" onClick={() => onTranslate?.(selectionMode ? history.filter(generation => selectedIds.includes(generation.id)) : visibleHistory)}>
+            {selectionMode ? `Translate selected (${selectedIds.length})` : 'Translate folder'}
+            <Tip title="Translate with Nano Banana 3" text="Sign in with credits or your own Gemini key. 2 credits per image and language at 1K or 2K. Choose languages and review the batch total first. Folder translation uses each image's newest version." />
+          </button>
+
           {selectionMode ? (
             <>
               <span className="relative inline-flex shrink-0">

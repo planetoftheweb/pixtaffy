@@ -90,7 +90,7 @@ export const generateOpenRouterImage = async (
   const base: Record<string, unknown> = {
     model: normalizeLegacyOpenRouterSlug(options.modelSlug).replace(/^(google\/gemini-[a-z0-9.-]*-image)-preview$/i, '$1'),
     prompt: fullPrompt,
-    ...(options.brandLock?.references.length ? { input_references: options.brandLock.references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`) } : {}),
+    ...(options.brandLock?.references.length ? { input_references: options.brandLock.references.map(ref => ({ type: 'image_url', image_url: { url: `data:${ref.mimeType};base64,${ref.base64Data}` } })) } : {}),
     ...(isNB3 ? { response_format: 'b64_json' } : { output_format: 'png' })
   };
 

@@ -67,3 +67,30 @@ export async function generateNanoBanana3Image(ai: any, input: {
   }
   throw new Error('No image model available.');
 }
+
+// NB3 native tier dimensions: https://aistudio.google.com/docs/image-generation#aspect-ratios-and-image-size
+export const NB3_NATIVE_DIMENSIONS: Record<string, Record<'1K' | '2K', readonly [number, number]>> = {
+  '1:1': { '1K': [1024, 1024], '2K': [2048, 2048] },
+  '1:4': { '1K': [512, 2048], '2K': [1024, 4096] },
+  '1:8': { '1K': [352, 2816], '2K': [704, 5632] },
+  '2:3': { '1K': [832, 1248], '2K': [1664, 2496] },
+  '3:2': { '1K': [1248, 832], '2K': [2496, 1664] },
+  '3:4': { '1K': [864, 1152], '2K': [1752, 2336] },
+  '4:1': { '1K': [2048, 512], '2K': [4096, 1024] },
+  '4:3': { '1K': [1152, 864], '2K': [2336, 1752] },
+  '4:5': { '1K': [895, 1120], '2K': [1817, 2272] },
+  '5:4': { '1K': [1120, 895], '2K': [2272, 1817] },
+  '8:1': { '1K': [2816, 352], '2K': [5632, 704] },
+  '9:16': { '1K': [756, 1344], '2K': [1530, 2720] },
+  '16:9': { '1K': [1344, 756], '2K': [2720, 1530] },
+  '21:9': { '1K': [1493, 640], '2K': [3061, 1312] },
+};
+export function nb3NativeDimensionsMatch(width: number, height: number, aspect: string, tier: string): boolean {
+  if (!['1K', '2K'].includes(tier) || !NB3_NATIVE_DIMENSIONS[aspect]
+    || ![width, height].every(n => Number.isSafeInteger(n) && n > 0)) return false;
+  const [w, h] = NB3_NATIVE_DIMENSIONS[aspect][tier as '1K' | '2K'];
+  if (Math.abs(width - w) <= 2 && Math.abs(height - h) <= 2) return true;
+  const [aw, ah] = aspect.split(':').map(Number);
+  return width * height <= (tier === '1K' ? 1048576 : 4194304) * 1.02
+    && Math.abs((width / height) / (aw / ah) - 1) <= 0.005;
+}
