@@ -43,14 +43,14 @@ function funded(core?: typeof generateOpenRouterImageCore, store = common.storeR
   }).generateWithCredits;
   return { handler, calls, reservations, keys, events, costs, deliveries, refunds };
 }
-function byok(core?: typeof generateOpenRouterImageCore, store = common.storeReferenceGeneration, generatedImage = image) {
+function byok(core?: typeof generateOpenRouterImageCore, store = common.storeReferenceGeneration, generatedImage = image, unavailableModels: string[] = []) {
   const calls: any[] = [], keys: string[] = [], stores: any[] = [];
   const text = read('userApiKeys');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithUserKey ='), text.indexOf('// Admin tables cannot')), {
     ...common, storeReferenceGeneration: async (...args: any[]) => { stores.push(args); return (store as any)(...args); }, options: {}, enabled: async () => 'synthetic-owner',
     resolveUserApiKey: async (_uid: string, model: string) => { keys.push(model); return 'synthetic-user-key'; },
     generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); return core ? core(input as any) : image; },
-    GoogleGenAI: class { models = { generateContent: async (request: unknown) => { calls.push(request); return { candidates: [{ content: { parts: [{ inlineData: { data: generatedImage.base64Data, mimeType: generatedImage.mimeType } }] } }] }; } }; },
+    GoogleGenAI: class { models = { generateContent: async (request: any) => { calls.push(request); if (unavailableModels.includes(request.model)) throw new Error('Model not supported'); return { candidates: [{ content: { parts: [{ inlineData: { data: generatedImage.base64Data, mimeType: generatedImage.mimeType } }] } }] }; } }; },
     UserKeyProviderError: class extends Error {}, warn() {},
   }).generateWithUserKey;
   return { handler, calls, keys, stores };
@@ -219,6 +219,20 @@ test('legacy oversized OpenRouter source bypasses the new opt-in payload guard',
   assert.equal(key.keys.length, 1); assert.equal(key.calls.length, 1);
   assert.equal('inputReferences' in key.calls[0], false);
   assert.deepEqual(plain(result), image); assert.equal(key.stores.length, 0);
+});
+
+test('legacy Gemini source edits retain fallback parts and actual model in base64 replies', async () => {
+  for (const action of ['refine', 'style']) for (const unavailable of [
+    [caps.NANO_BANANA_3_MODEL],
+    [caps.NANO_BANANA_3_MODEL, 'gemini-nano-banana-2.1'],
+  ]) {
+    const key = byok(undefined, undefined, image, unavailable);
+    const result = await key.handler({ data: { model: caps.NANO_BANANA_3_MODEL, action, prompt: 'Synthetic', config: { aspectRatio: '1:1' }, image } });
+    assert.deepEqual(key.calls.map(call => call.model), [...unavailable, unavailable.length === 1 ? 'gemini-nano-banana-2.1' : 'gemini-3-pro-image']);
+    for (const call of key.calls) assert.deepEqual(plain(call.contents[0].parts), [{ text: legacyPrompt(action) }, { inlineData: { data: image.base64Data, mimeType: image.mimeType } }]);
+    assert.deepEqual(plain(result), { ...image, modelId: unavailable.length === 1 ? 'gemini-nano-banana-2.1' : 'gemini' });
+    assert.equal(key.stores.length, 0);
+  }
 });
 
 for (const n of [0, 1, 13]) for (const provider of ['gemini', 'openrouter']) {
