@@ -101,6 +101,29 @@ test('opaque double 400 reports invalid-argument instead of the previous generic
   assert.equal(mock.calls.length, 2);
 });
 
+test('offline callable replay returns a synthetic 1K PNG after opaque fallback without hosted provider access', async t => {
+  const mock = setup(t);
+  const sharp = require('sharp');
+  const png = await sharp({ create: { width: 1024, height: 1024, channels: 4,
+    background: { r: 32, g: 96, b: 128, alpha: 1 } } }).png().toBuffer();
+  mock.mockFetch(call => {
+    assert.ok(call.headers.get('x-goog-api-key') === dummyKey, 'Same synthetic key');
+    if (call.url.endsWith('/interactions')) return failure(400, 'INVALID_ARGUMENT');
+    assert.match(call.url, /\/models\/gemini-nano-banana-3:generateContent$/);
+    assert.equal(call.body.generationConfig.imageConfig.imageSize, '1K');
+    assert.equal(call.body.generationConfig.imageConfig.aspectRatio, '1:1');
+    return Response.json({ candidates: [{ content: { parts: [{ inlineData: {
+      data: png.toString('base64'), mimeType: 'image/png',
+    } }] } }] });
+  });
+  const result = await mock.run({ background: 'opaque', imageSize: '1K', config: { aspectRatio: '1:1' } });
+  assert.equal(result.mimeType, 'image/png');
+  const metadata = await sharp(Buffer.from(result.base64Data, 'base64')).metadata();
+  assert.equal(metadata.width, 1024);
+  assert.equal(metadata.height, 1024);
+  assert.equal(mock.calls.length, 2);
+});
+
 for (const [status, reason, code] of [
   [400, 'INVALID_ARGUMENT', 'invalid-argument'], [400, 'API_KEY_INVALID', 'failed-precondition'],
   [401, 'API_KEY_INVALID', 'failed-precondition'], [403, 'PERMISSION_DENIED', 'permission-denied'],
