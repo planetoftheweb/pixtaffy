@@ -3,6 +3,12 @@ export const GEMINI_EXTENDED_ASPECT_RATIOS = ['1:1', '1:4', '4:1', '2:3', '3:2',
 export const GEMINI_IMAGE_SIZES = ['1K', '2K', '4K'] as const;
 export type GeminiImageSize = typeof GEMINI_IMAGE_SIZES[number];
 export const NB3_MAX_REFERENCE_IMAGES = 14;
+/** Count every image part, including the source and any mask. */
+export function assertNb3InputImageCount(count: number): void {
+  if (!Number.isInteger(count) || count < 0 || count > NB3_MAX_REFERENCE_IMAGES) {
+    throw new Error('Nano Banana 3 supports at most 14 total input images, including the source and mask.');
+  }
+}
 export const normalizeGeminiImageSize = (value: unknown): GeminiImageSize =>
   value === '2K' || value === '4K' ? value : '1K';
 const nativeModel = (model: string): string => model.replace(/^openrouter:google\//, '');

@@ -1,4 +1,4 @@
-import { normalizeGeminiImageSize } from './geminiImageCapabilities';
+import { normalizeGeminiImageSize, assertNb3InputImageCount } from './geminiImageCapabilities';
 import { normalizeLegacyOpenRouterSlug } from './legacyModelNormalizer';
 import {
   supportsOpenAIBackgroundOpenRouterSlug,
@@ -52,12 +52,22 @@ export async function generateOpenRouterImageCore(input: {
   /** GPT Image 2.5 / 2.6 via OpenRouter - maps to images API `background`. */
   background?: OpenAIImageBackground;
   imageSize?: unknown;
+  /** Complete image list, including the source. */
+  inputReferences?: string[];
 }): Promise<OpenRouterImageResult> {
   const aspect = (input.aspectRatio || "").trim().replace(/_/g, ":").replace(/\s+/g, "");
   let prompt = input.prompt;
   const background = normalizeOpenAIImageBackground(input.background);
   input = { ...input, modelSlug: normalizeLegacyOpenRouterSlug(input.modelSlug) };
   const isNB3 = input.modelSlug === OPENROUTER_NB3_CAPABILITIES.model;
+  if (input.inputReferences !== undefined) {
+    assertNb3InputImageCount(input.inputReferences.length);
+    if (input.inputReferences.some(reference => typeof reference !== 'string'
+      || reference.length > 7_500_000
+      || !/^data:image\/(png|jpeg|webp);base64,[a-z0-9+/]+={0,2}$/i.test(reference))) {
+      throw new Error('Input references must be PNG, JPEG or WebP base64 data URLs.');
+    }
+  }
   if (isNB3 && background !== 'auto') throw new Error('Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   const supportsTransparency = supportsOpenAIBackgroundOpenRouterSlug(input.modelSlug);
   if (supportsTransparency && background === "transparent") {
@@ -68,6 +78,7 @@ export async function generateOpenRouterImageCore(input: {
     prompt,
     ...(isNB3 ? { response_format: 'b64_json' } : { output_format: "png" }),
     ...(input.user && !isNB3 ? { user: input.user } : {}),
+    ...(input.inputReferences?.length ? { input_references: input.inputReferences } : {}),
   };
   if (supportsTransparency && background !== "auto") {
     baseBody.background = background;
