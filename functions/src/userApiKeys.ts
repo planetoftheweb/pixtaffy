@@ -167,7 +167,9 @@ function providerStatusError(provider: 'gemini' | 'openrouter', error: unknown):
     message = `${name} denied access to this image request. Check your project permissions and model access.`;
   } else if (status === 404 || (status === 400 && providerCode === 'NOT_FOUND')) {
     code = 'failed-precondition';
-    message = `${name} could not find the selected model. Check model access or select another model.`;
+    message = provider === 'gemini'
+      ? 'Google could not access the requested model or image endpoint. Check model access and Interactions API revision availability for your Gemini project.'
+      : `${name} could not find the selected model. Check model access or select another model.`;
   } else if (provider === 'openrouter' && status === 402) {
     code = 'resource-exhausted';
     message = 'Your OpenRouter account has insufficient credits. Check your OpenRouter balance and billing.';

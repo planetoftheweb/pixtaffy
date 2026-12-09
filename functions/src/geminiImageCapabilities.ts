@@ -64,9 +64,12 @@ export async function generateNanoBanana3Image(ai: any, input: {
         'NOT_FOUND', 'FAILED_PRECONDITION', 'UNAVAILABLE', 'DEADLINE_EXCEEDED']);
       const reason = [(Array.isArray(body?.details) ? body.details.find((detail: any) => providerCodes.has(detail?.reason))?.reason : undefined), body?.status]
         .find(code => typeof code === 'string' && providerCodes.has(code));
+      const schemaRejected = typeof body?.message === 'string'
+        && /response_format|response format|\bmodel\b/i.test(body.message)
+        && /not supported|unsupported|unknown|unrecognized|not available|not found|invalid field/i.test(body.message);
       // Retry only schema/model rejection, never quota, timeout, local validation or billed output errors.
       if (input.background !== 'opaque' || !(failure?.status === 404
-        || (failure?.status === 400 && reason === 'INVALID_ARGUMENT'))) throw error;
+        || (failure?.status === 400 && reason === 'INVALID_ARGUMENT' && schemaRejected))) throw error;
       const remainingMs = Math.floor(totalBudgetMs - (Date.now() - startedAt));
       if (remainingMs < 1000) throw error;
       const response = await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: input.parts }],
