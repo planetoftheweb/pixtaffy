@@ -391,14 +391,18 @@ for (const [status, reason, code] of [
   });
 }
 for (const action of ['models', 'generate']) {
-  for (const [status, code] of [[400, 'invalid-argument'], [401, 'failed-precondition'], [402, 'resource-exhausted'], [403, 'permission-denied'], [429, 'resource-exhausted'], [503, 'unavailable']] as const) {
+  for (const [status, code] of [[400, 'invalid-argument'], [401, 'failed-precondition'], [402, 'resource-exhausted'], [403, 'permission-denied'], [404, 'failed-precondition'], [408, 'deadline-exceeded'], [429, 'resource-exhausted'], [503, 'unavailable']] as const) {
     test(`OpenRouter ${action} HTTP ${status} maps safely to ${code}`, async t => {
       const mock = setup(t, 'openrouter');
       mock.mockFetch(() => failure(status, dummyKey));
       await assert.rejects(() => mock.run({ model: 'openrouter:synthetic/image', action, background: 'auto' }),
         (error: any) => {
           if (status === 402) assert.match(error.message, /OpenRouter balance and billing/);
-          if (status === 403) {
+          if (action === 'models') {
+            assert.match(error.message, /model.list/);
+            assert.doesNotMatch(error.message, /image|prompt|selected model/);
+          }
+          if (status === 403 && action === 'generate') {
             assert.match(error.message, /access or content moderation restrictions/);
             assert.match(error.message, /different prompt or image/);
           }

@@ -197,8 +197,18 @@ function geminiProviderError(error: unknown): UserKeyProviderError | undefined {
   }
   return providerStatusError('gemini', error);
 }
-function openRouterProviderError(error: unknown): UserKeyProviderError | undefined {
-  return providerStatusError('openrouter', error);
+function openRouterProviderError(error: unknown, action = 'generate'): UserKeyProviderError | undefined {
+  const mapped = providerStatusError('openrouter', error);
+  if (!mapped || action !== 'models') return mapped;
+  const messages: Partial<Record<HttpsError['code'], string>> = {
+    'invalid-argument': 'OpenRouter rejected the model-list request. Try loading the model list again.',
+    'failed-precondition': 'OpenRouter could not load the model list. Check your saved OpenRouter key and API access in Settings.',
+    'permission-denied': 'OpenRouter denied access to the model list. Check your OpenRouter account permissions and API access.',
+    'resource-exhausted': 'OpenRouter could not load the model list due to an account or rate limit. Check your OpenRouter balance and billing, or try again later.',
+    'deadline-exceeded': 'OpenRouter timed out while loading the model list. Try again in a moment.',
+    'unavailable': 'The OpenRouter model list is temporarily unavailable. Wait a moment and try again.',
+  };
+  return new UserKeyProviderError(mapped.code, messages[mapped.code]!, mapped.details);
 }
 async function openAIProviderError(response: Response): Promise<UserKeyProviderError> {
   const body = await response.json().catch(() => null) as any;
@@ -313,7 +323,7 @@ export const generateWithUserKey = onCall(options, async request => {
     if (model.startsWith('openrouter')) {
       if (action === 'models') {
         const response = await fetch('https://openrouter.ai/api/v1/models', { headers: { Authorization: `Bearer ${key}` } });
-        if (!response.ok) throw openRouterProviderError({ status: response.status });
+        if (!response.ok) throw openRouterProviderError({ status: response.status }, 'models');
         const body = await response.json() as any;
         return (body.data || []).map((m: any) => ({ slug: m.id, name: m.name }));
       }
