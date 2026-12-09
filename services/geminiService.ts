@@ -1,3 +1,5 @@
+import { assertBrandInputBudget, appendBrandLock, referenceCapacity, isBrandLockModel } from './brandLockService';
+import type { BrandLockPayload } from '../types';
 import { normalizeGeminiImageSize, supportsGeminiImageSize, generateTransparentGeminiImage } from '../utils/geminiImageCapabilities';
 import { GoogleGenAI, Type } from "@google/genai";
 import { GenerationConfig, GeneratedImage, BrandColorDefinition, VisualStyleDefinition, GraphicTypeDefinition, BrandGuidelinesAnalysis, PromptImageStyleInfluenceMode } from "../types";
@@ -45,6 +47,7 @@ export interface ImageCorrectionPlan {
 }
 
 export interface RefineGraphicOptions {
+  brandLock?: BrandLockPayload;
   imageSize?: '1K' | '2K' | '4K';
   background?: 'auto' | 'opaque' | 'transparent';
   forceAspectOnlyEdit?: boolean;
@@ -97,6 +100,7 @@ const withActualGeminiModel = (image: GeneratedImage, generationModel: string): 
 });
 
 const generateImageContent = async (ai: any, options: RefineGraphicOptions | undefined, request: any) => {
+  if (options?.brandLock) assertBrandInputBudget((Array.isArray(request.contents) ? request.contents : [request.contents]).flatMap((content: any) => content.parts.filter((part: any) => part.inlineData).map((part: any) => ({ base64Data: part.inlineData.data }))), request);
   if (request.model === NANO_BANANA_3_MODEL && (options?.background === 'transparent' || options?.background === 'opaque')) {
     return generateTransparentGeminiImage(ai, { model: request.model, parts: request.contents.parts,
       aspectRatio: request.config.imageConfig.aspectRatio, imageSize: options.imageSize, background: options.background,
@@ -137,9 +141,11 @@ export const generateGraphic = async (
   options: RefineGraphicOptions = {}
 ): Promise<GeneratedImage> => {
   const ai = getAiClient(customApiKey);
-  const fullPrompt = constructFullPrompt(config, context);
+  if (options.brandLock && !isBrandLockModel(selectedModel)) throw new Error('Brand Lock requires Nano Banana 3.');
+  referenceCapacity(options.brandLock?.references.length || 0);
+  const fullPrompt = appendBrandLock(constructFullPrompt(config, context), options.brandLock);
   const safeAspectRatio = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, []);
-  const generationModels = getGeminiImageModelCandidates(selectedModel, options?.background);
+  const generationModels = options?.brandLock ? [NANO_BANANA_3_MODEL] : getGeminiImageModelCandidates(selectedModel, options?.background);
   let lastError: unknown;
 
   for (let mi = 0; mi < generationModels.length; mi++) {
@@ -149,7 +155,7 @@ export const generateGraphic = async (
       const response = await generateImageContent(ai, options, {
         model: generationModel,
         contents: {
-          parts: [{ text: fullPrompt }],
+          parts: [{ text: fullPrompt }, ...(options.brandLock?.references || []).map(ref => ({ inlineData: { data: ref.base64Data, mimeType: ref.mimeType } }))],
         },
         config: withSystemInstruction({
           responseModalities: ['TEXT', 'IMAGE'],
@@ -210,7 +216,7 @@ export const generateGraphicWithStyleReference = async (
   const styleDesc = style ? style.description : 'consistent illustrated style';
   const typeName = type ? type.name : 'infographic';
   const safeAspectRatio = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, []);
-  const generationModels = getGeminiImageModelCandidates(selectedModel, options?.background);
+  const generationModels = options?.brandLock ? [NANO_BANANA_3_MODEL] : getGeminiImageModelCandidates(selectedModel, options?.background);
   const imageStyleDescription = options.imageStyleDescription?.trim();
   const styleReferenceInstruction =
     options.influenceMode === 'menus'
@@ -238,6 +244,8 @@ export const generateGraphicWithStyleReference = async (
     ${conceptPrompt}
   `.trim();
 
+  if (options.brandLock && !isBrandLockModel(selectedModel)) throw new Error('Brand Lock requires Nano Banana 3.');
+  referenceCapacity(options.brandLock?.references.length || 0, 1);
   const sourceImage = await resolveImageInputForRefinement(styleReferenceImage);
   let lastError: unknown;
 
@@ -249,7 +257,8 @@ export const generateGraphicWithStyleReference = async (
         model: generationModel,
         contents: {
           parts: [
-            { text: prompt },
+            { text: appendBrandLock(prompt, options.brandLock) },
+            ...(options.brandLock?.references || []).map(ref => ({ inlineData: { data: ref.base64Data, mimeType: ref.mimeType } })),
             {
               inlineData: {
                 data: sourceImage.base64Data,
@@ -304,7 +313,7 @@ export const refineGraphic = async (
   const colorScheme = context.brandColors.find(c => c.id === config.colorSchemeId);
   const style = context.visualStyles.find(s => s.id === config.visualStyleId);
   const safeAspectRatio = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, []);
-  const generationModels = getGeminiImageModelCandidates(selectedModel, options?.background);
+  const generationModels = options?.brandLock ? [NANO_BANANA_3_MODEL] : getGeminiImageModelCandidates(selectedModel, options?.background);
   
   const colors = colorScheme ? colorScheme.colors.join(', ') : '';
   const styleDesc = style ? style.description : '';
@@ -363,6 +372,8 @@ export const refineGraphic = async (
     ${fillCanvasDirective}
   `.trim();
 
+  if (options?.brandLock && !isBrandLockModel(selectedModel)) throw new Error('Brand Lock requires Nano Banana 3.');
+  referenceCapacity(options?.brandLock?.references.length || 0, 1);
   const sourceImage = await resolveImageInputForRefinement(currentImage);
   let lastError: unknown;
 
@@ -375,8 +386,9 @@ export const refineGraphic = async (
         contents: {
           parts: [
             {
-              text: fullRefinementPrompt,
+              text: appendBrandLock(fullRefinementPrompt, options?.brandLock),
             },
+            ...(options?.brandLock?.references || []).map(ref => ({ inlineData: { data: ref.base64Data, mimeType: ref.mimeType } })),
             {
               inlineData: {
                 data: sourceImage.base64Data,

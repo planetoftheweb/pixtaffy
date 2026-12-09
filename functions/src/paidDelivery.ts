@@ -17,7 +17,11 @@ export interface CachedPaidDelivery {
     imageSize?: '1K' | '2K' | '4K';
     background?: 'auto' | 'opaque' | 'transparent';
     imageUrl: string;
-    base64Data: string;
+    base64Data?: string;
+    storagePath?: string;
+    width?: number;
+    height?: number;
+    hasAlpha?: boolean;
     mimeType: string;
     modelId: string;
     milliCreditsCharged: number;
@@ -160,19 +164,50 @@ export async function writePaidAssistDeliveryWithRetry(
 }
 
 export async function deleteExpiredPaidDeliveries(now = Date.now()): Promise<number> {
-  const [imageFiles, assistFiles] = await Promise.all([
+  const [imageFiles, assistFiles, creativeFiles] = await Promise.all([
     getStorage().bucket().getFiles({ prefix: "billing-deliveries/" }),
     getStorage().bucket().getFiles({ prefix: "billing-assist-deliveries/" }),
+    getStorage().bucket().getFiles({ prefix: "billing-creative-deliveries/" }),
   ]);
-  const files = [...imageFiles[0], ...assistFiles[0]];
+  const files = [...imageFiles[0], ...assistFiles[0], ...creativeFiles[0]];
   const cutoff = now - 24 * 60 * 60 * 1_000;
   let deleted = 0;
   await Promise.all(files.map(async (file) => {
     const [metadata] = await file.getMetadata();
+    // An expired in-flight claim must retain its reconciliation checkpoint.
+    if (metadata.metadata?.creativeClaim === 'true') return;
     const createdAt = Number(metadata.metadata?.createdAt ?? Date.parse(String(metadata.timeCreated ?? "")));
     if (!Number.isFinite(createdAt) || createdAt > cutoff) return;
     await file.delete({ ignoreNotFound: true });
     deleted += 1;
   }));
   return deleted;
+}
+
+// Storage generations fence expired attempts and make takeover atomic across instances.
+export const creativeDeliveryFile = (uid: string, key: string) => getStorage().bucket().file(
+  `billing-creative-deliveries/${uid}/${createHash('sha256').update(key).digest('hex')}.json`,
+);
+export async function readCreativeDelivery(uid: string, key: string): Promise<any | null> {
+  const file = creativeDeliveryFile(uid, key);
+  try {
+    const [metadata] = await file.getMetadata();
+    const generation = String(metadata.generation);
+    const [bytes] = await getStorage().bucket().file(file.name, { generation }).download();
+    return { ...JSON.parse(bytes.toString('utf8')), storageGeneration: generation };
+  } catch (error) {
+    if (Number((error as any)?.code) === 404) return null;
+    throw error;
+  }
+}
+export async function writeCreativeDelivery(uid: string, key: string, delivery: any, expected: true | string): Promise<void> {
+  const { storageGeneration: _generation, ...body } = delivery;
+  await creativeDeliveryFile(uid, key).save(JSON.stringify(body), {
+    resumable: false, contentType: 'application/json',
+    preconditionOpts: { ifGenerationMatch: expected === true ? 0 : Number(expected) },
+    metadata: { cacheControl: 'private,no-store', metadata: { createdAt: String(body.createdAt), creativeClaim: String(!body.result) } },
+  });
+}
+export async function removeCreativeClaim(uid: string, key: string, generation: string): Promise<void> {
+  await creativeDeliveryFile(uid, key).delete({ ifGenerationMatch: Number(generation), ignoreNotFound: true });
 }

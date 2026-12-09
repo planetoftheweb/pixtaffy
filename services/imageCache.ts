@@ -272,7 +272,7 @@ export const pruneCacheToActiveKeys = async (activeKeys: Set<string>): Promise<v
       (key) =>
         typeof key === 'string' &&
         !key.startsWith(RESERVED_KEY_PREFIX) &&
-        !activeKeys.has(key)
+        !activeKeys.has(key) && !(key.includes(':layer:') && activeKeys.has(key.split(':layer:')[0]))
     );
     stale.forEach((key) => store.delete(key));
     await new Promise<void>((resolve) => {
@@ -518,3 +518,18 @@ export const backfillImageCache = (targets: BackfillTarget[]): Promise<void> => 
 
   return backfillInFlight;
 };
+
+export const layerCacheKey = (generationId: string, versionId: string, layerId: string) => `${buildImageCacheKey(generationId, versionId)}:layer:${layerId}`;
+export async function getLayerBlob(generationId: string, versionId: string, layer: { id: string; imageUrl: string }): Promise<Blob> {
+  const key = layerCacheKey(generationId, versionId, layer.id);
+  const cached = await getCachedBlobByKey(key);
+  if (cached) return cached;
+  try {
+    const response = await fetch(layer.imageUrl);
+    if (!response.ok) throw new Error('Storage unavailable');
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('Empty layer');
+    await cacheBlobByKey(key, blob);
+    return blob;
+  } catch { throw new Error('Layers could not load from Storage. Check your network or VPN and retry. Layers loaded before are available offline.'); }
+}

@@ -1,3 +1,6 @@
+import type { GenerationLayerSet } from '../types';
+import { compositeOrder, sanitizeLayerFilename } from './layerService';
+import { getLayerBlob } from './imageCache';
 import type { Generation, GenerationVersion } from "../types";
 import {
   getGenerationExportVersions,
@@ -82,11 +85,15 @@ const rasterizeVersion = async (
 
   // Documents use a white page, so flatten transparency consistently before
   // JPEG encoding instead of allowing transparent areas to render black.
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, width, height);
+  if (!version.hasAlpha) {
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+  }
   context.drawImage(image, 0, 0, width, height);
 
-  const jpeg = await canvasToJpegBlob(canvas);
+  const jpeg = version.hasAlpha ? (source.type === 'image/png' ? source : await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG encoding failed.')), 'image/png');
+  })) : await canvasToJpegBlob(canvas);
   return {
     dataUrl: await blobToDataUrl(jpeg),
     width,
@@ -183,7 +190,7 @@ const buildPdf = async (items: RasterExportItem[]): Promise<Blob> => {
     const frame = containRect(item.width, item.height, pageWidth, pageHeight);
     pdf.addImage(
       item.dataUrl,
-      "JPEG",
+      item.dataUrl.startsWith("data:image/png") ? "PNG" : "JPEG",
       frame.x,
       frame.y,
       frame.width,
@@ -260,3 +267,25 @@ export const defaultDocumentExportFilename = (format: DocumentExportFormat): str
   ].join("-");
   return `pixtaffy-${format === "pdf" ? "carousel" : "slideshow"}-${stamp}.${format}`;
 };
+
+export async function buildLayersZip(generationId: string, versionId: string, set: GenerationLayerSet): Promise<Blob> {
+  const { default: JSZip } = await import('jszip');
+  const zip = new JSZip();
+  for (const layer of [...set.layers].sort((a, b) => a.order - b.order)) {
+    zip.file(`${layer.order + 1}-${sanitizeLayerFilename(layer.name)}.png`, await (await getLayerBlob(generationId, versionId, layer)).arrayBuffer());
+  }
+  return zip.generateAsync({ type: 'blob' });
+}
+export async function buildLayeredPowerPoint(generationId: string, versionId: string, set: GenerationLayerSet, soloId?: string | null): Promise<Blob> {
+  const { default: PptxGenJS } = await import('pptxgenjs');
+  const pptx = new PptxGenJS();
+  const width = 10, height = width * set.sourceHeight / set.sourceWidth;
+  pptx.defineLayout({ name: 'PIXTAFFY_LAYERS', width, height });
+  pptx.layout = 'PIXTAFFY_LAYERS';
+  const slide = pptx.addSlide();
+  for (const layer of compositeOrder(set.layers, soloId)) {
+    const data = await blobToDataUrl(await getLayerBlob(generationId, versionId, layer));
+    slide.addImage({ data, x: 0, y: 0, w: width, h: height, altText: layer.name });
+  }
+  return await pptx.write({ outputType: 'blob', compression: true }) as Blob;
+}

@@ -1,8 +1,16 @@
+import { checkPaletteBlob, type checkPalettePixels } from '../services/brandLockService';
+import { getVersionOriginalBlob } from '../services/batchExportService';
+import type { BrandLockControlProps } from './BrandLockControl';
+import type { BrandLockPayload } from '../types';
+import { EditPanel, type CreativeResultHandler } from './EditPanel';
+import { getBrandGuidelineFonts } from '../services/editActionService';
+import { LayersPanel } from './LayersPanel';
+import type { CreativeActionRoute, GenerationLayerSet } from '../types';
 import { FOCUS_RING } from '../utils/focusRing';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Generation, GenerationVersion, BrandColorDefinition, VisualStyleDefinition, GraphicTypeDefinition, AspectRatioDefinition, INBOX_FOLDER_ID } from '../types';
-import { Download, RefreshCw, Send, Image as ImageIcon, Copy, Link, Trash2, ChevronDown, ChevronLeft, ChevronRight, Layers, FileImage, Code, Play, Pause, FileCode, Info, X, Globe, Wand2, Maximize, Maximize2, Minimize, GitCompare, Plus, Expand, ScanSearch, Check, Star, Film, Sparkles, GripVertical } from 'lucide-react';
+import { Download, RefreshCw, Send, Languages, Image as ImageIcon, Copy, Link, Trash2, ChevronDown, ChevronLeft, ChevronRight, Layers, FileImage, Code, Play, Pause, FileCode, Info, X, Globe, Wand2, Maximize, Maximize2, Minimize, GitCompare, Plus, Expand, ScanSearch, Check, Star, Film, Sparkles, GripVertical } from 'lucide-react';
 import { useConfirmAction } from '../hooks/useConfirmAction';
 import { createBlobUrlFromImage } from '../services/imageSourceService';
 import { getCachedImageBlob, getCachedImageBlobUrl } from '../services/imageCache';
@@ -37,6 +45,15 @@ export interface ImageDisplayComparisonState {
 }
 
 interface ImageDisplayProps {
+  executeCreativeAction?: typeof import('../services/creativeActionService').runCreativeAction;
+  activeColors?: string[];
+  activeFonts?: string[];
+  brandLockControl?: BrandLockControlProps;
+  prepareBrandLock?: (source?: number, mask?: number) => Promise<BrandLockPayload | undefined>;
+  onTranslate?: (generation: Generation, version: GenerationVersion) => void;
+  creativeRoute?: CreativeActionRoute | null;
+  onCreativeResult?: CreativeResultHandler;
+  onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion?: boolean, balanceMilliCredits?: number) => void | Promise<void>;
   generation: Generation | null;
   onRefine: (refinementText: string) => void;
   /**
@@ -123,7 +140,8 @@ const DESIGN_RADIUS_EXCEPTION_FIXTURES = [
 ];
 void DESIGN_RADIUS_EXCEPTION_FIXTURES;
 
-export const ImageDisplay: React.FC<ImageDisplayProps> = ({ 
+export const ImageDisplay: React.FC<ImageDisplayProps> = ({
+  activeColors, activeFonts, brandLockControl, prepareBrandLock, executeCreativeAction,
   generation,
   onRefine,
   onRerun,
@@ -151,7 +169,12 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   onNavigateToGeneration,
   toolbarCollapsed = false,
   onOpenBuildStudio,
+  onTranslate,
+  creativeRoute = null,
+  onCreativeResult,
+  onLayersChange,
 }) => {
+  const [layersOpen, setLayersOpen] = useState(false);
   const unavailableId = React.useId();
   // In focus mode the toolbar is gone, so let the image claim that height
   // (less letterboxing). With the toolbar open we stay conservative so the
@@ -388,23 +411,30 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   const [isPreviewMouseIdle, setIsPreviewMouseIdle] = useState(false);
 
   const version = generation ? getCurrentVersion(generation) : null;
+  const [brandPaletteCheck, setBrandPaletteCheck] = useState<ReturnType<typeof checkPalettePixels> | null>(null);
+  useEffect(() => {
+    let active = true; setBrandPaletteCheck(null);
+    if (generation && version && brandLockControl?.settings.enabled && activeColors?.length) void getVersionOriginalBlob(generation.id, version).then(blob => checkPaletteBlob(blob, activeColors)).then(result => { if (active) setBrandPaletteCheck(result); }).catch(() => {});
+    return () => { active = false; };
+  }, [generation?.id, version?.id, brandLockControl?.settings.enabled, activeColors?.join(',')]);
+
   const isSvg = version?.mimeType === 'image/svg+xml';
   const lastRefineModelSyncKeyRef = useRef<string | null>(null);
 
   const clampRefinePanelOffset = useCallback((next: { x: number; y: number }) => {
     const panel = refinePanelRef.current;
     if (!panel) return next;
+    if (window.innerWidth < 640) return { x: 0, y: 0 };
 
     const rect = panel.getBoundingClientRect();
     const current = refinePanelOffsetRef.current;
     const naturalLeft = rect.left - current.x;
     const naturalTop = rect.top - current.y;
-    const preview = mainPreviewGroupRef.current?.getBoundingClientRect();
     const edge = 8;
-    const boundaryLeft = Math.max(edge, preview?.left ?? edge);
-    const boundaryRight = Math.min(window.innerWidth - edge, preview?.right ?? window.innerWidth - edge);
-    const boundaryTop = Math.max(edge, preview?.top ?? edge);
-    const boundaryBottom = Math.min(window.innerHeight - edge, preview?.bottom ?? window.innerHeight - edge);
+    const boundaryLeft = edge;
+    const boundaryRight = window.innerWidth - edge;
+    const boundaryTop = edge;
+    const boundaryBottom = window.innerHeight - edge;
     const minX = boundaryLeft - naturalLeft;
     const maxX = boundaryRight - rect.width - naturalLeft;
     const minY = boundaryTop - naturalTop;
@@ -2099,7 +2129,11 @@ ${version.svgCode}
                           className="group/tip absolute top-1 right-1 inline-flex items-center justify-center w-2.5 h-2.5 rounded-full bg-brand-teal shadow ring-2 ring-white dark:ring-[#0d1117]"
                         />
                       )}
-                      {hasMixedModels && thumbModelId && (
+                      {generation.versions.some(item => item.editMetadata?.action === 'translate') ? (
+                        <span className="absolute bottom-1 left-1 right-1 px-1 py-0.5 rounded text-[12px] font-semibold bg-black/80 text-white truncate">
+                          {v.label}
+                        </span>
+                      ) : hasMixedModels && thumbModelId && (
                         <span
                           className="group/tip absolute bottom-1 left-1 right-1 inline-flex items-center justify-center px-1 py-0.5 rounded text-xs font-bold uppercase tracking-wide bg-black/70 text-white shadow truncate"
                         >
@@ -2377,6 +2411,11 @@ ${version.svgCode}
               makes `items-start` look like a global left align and
               `items-center` create a big gap from the rail. */}
           <div className="min-w-0 w-full max-w-7xl flex flex-col items-center">
+          {brandPaletteCheck && <button type="button" onClick={() => setIsRefinePanelOpen(true)} className="relative min-h-11 min-w-11 rounded-lg px-3 mb-2 text-[12px] font-semibold text-slate-800 dark:text-slate-100 border border-teal-600/50 focus-visible:ring-2 focus-visible:ring-teal-500">
+            {brandPaletteCheck.status === 'on-palette' ? 'On palette' : brandPaletteCheck.status === 'off-palette' ? `Off palette: ${brandPaletteCheck.hex} · nearest ${brandPaletteCheck.nearest}` : 'Choose a palette'}
+            <Tip title="Local palette check" text="Dominant colors are checked on this device without a model call. Open Edit to fix off-palette colors with Nano Banana 3. Brand Lock applies to generation and edits; layers, cutouts and upscales use their own controls without Brand Lock." />
+          </button>}
+
           <div className={`relative ${isSvg || isComparing ? 'w-full' : 'max-w-full max-h-full'}`}>
           <div className="absolute inset-0 bg-brand-red/20 blur-3xl rounded-full opacity-20 pointer-events-none"></div>
           <div className="relative shadow-2xl shadow-slate-300 dark:shadow-black rounded-lg overflow-visible border border-gray-200 dark:border-[#30363d] bg-white dark:bg-[#0d1117]">
@@ -2460,7 +2499,7 @@ ${version.svgCode}
               <img
                 src={renderImageSrc || version.imageUrl}
                 alt="Generated Output"
-                style={{ maxHeight: previewMaxHeight }}
+                style={{ maxHeight: previewMaxHeight, ...(version.hasAlpha ? { backgroundColor: '#e2e8f0', backgroundImage: 'conic-gradient(#94a3b8 25%, transparent 0 50%, #94a3b8 0 75%, transparent 0)', backgroundSize: '20px 20px' } : {}) }}
                 className="max-w-full object-contain block rounded-lg transition-[max-height] duration-300"
                 onError={handleImageError}
               />
@@ -2794,7 +2833,7 @@ ${version.svgCode}
                 two-up view, and their absolute position was overlapping the
                 slider's own Close / Swap / Side-by-side controls. */}
             <div
-              className={`absolute top-4 right-4 flex flex-wrap justify-end items-center gap-2 lg:gap-3 max-w-[calc(100%-2rem)] transition-opacity group-data-[dragging=true]:!opacity-0 group-data-[dragging=true]:!pointer-events-none ${
+              className={`absolute top-4 right-4 z-40 flex flex-wrap justify-end items-center gap-2 lg:gap-3 max-w-[calc(100%-2rem)] transition-opacity group-data-[dragging=true]:!opacity-0 group-data-[dragging=true]:!pointer-events-none ${
                 isComparing
                   ? 'opacity-0 pointer-events-none'
                   : 'opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:hover)]:group-data-[idle=true]:!opacity-0 [@media(hover:hover)]:group-data-[idle=true]:!pointer-events-none'
@@ -2807,44 +2846,33 @@ ${version.svgCode}
                   Active state (panel open) highlights teal, matching
                   Compare. */}
               <div className="relative">
-                <ActionButton
-                  onClick={() => setIsRefinePanelOpen((p) => !p)}
-                  description={isRefinePanelOpen ? 'Hide refine & recompose panel' : 'Show refine & recompose panel'}
-                  tooltip={aiBusySource === 'refine' ? 'AI is working…' : isRefinePanelOpen ? 'Hide refine' : 'Refine'}
-                  variant={aiBusySource === 'refine' ? 'busy' : 'default'}
-                  className={aiBusySource !== 'refine' && isRefinePanelOpen ? 'text-brand-teal' : undefined}
-                >
+                <button type="button" onClick={() => setIsRefinePanelOpen(p => !p)}
+                  aria-label={isRefinePanelOpen ? 'Hide Edit panel' : 'Show Edit panel'} aria-expanded={isRefinePanelOpen} aria-controls="image-edit-panel"
+                  className={`relative min-h-11 min-w-11 p-2.5 lg:p-3 rounded-xl border border-gray-300/80 dark:border-white/15 bg-white/90 dark:bg-[#1f252d]/90 shadow-lg hover:bg-brand-teal hover:text-[#0d1117] ${isRefinePanelOpen ? 'text-brand-teal' : 'text-slate-800 dark:text-slate-200'} ${FOCUS_RING}`}>
                   <Wand2 size={18} />
-                </ActionButton>
-                {isRefinePanelOpen && (
+                  <Tip title="Edit image" text="Whole image keeps your refine model. Select or describe an object to edit it with Nano Banana 3." side="top" />
+                </button>
+                {isRefinePanelOpen && createPortal(
                   <>
-                    {/* Outside-click backdrop closes the popover. Same
-                        z-10 + z-30 pairing the Copy menu uses so click
-                        events on the popover still register. */}
+                    {/* Portal keeps the panel and backdrop outside toolbar stacking. */}
                     <div
-                      className="fixed inset-0 z-10"
+                      className="fixed inset-0 z-[130] bg-black/20"
                       onClick={() => setIsRefinePanelOpen(false)}
                     />
                     <div
-                      ref={refinePanelRef}
+                      id="image-edit-panel" ref={refinePanelRef}
                       role="dialog"
-                      aria-label="Refine and recompose"
-                      // Anchored to the right edge of the wand button so
-                      // the popover hangs down and extends leftward into
-                      // the image area (the wand button lives near the
-                      // left of the action bar; this direction has the
-                      // most room). Width is capped to the viewport so
-                      // narrow screens don't push the panel off-canvas.
-                      className="absolute top-full right-0 mt-2 z-30 w-[40rem] max-w-[calc(100vw-2rem)] bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-xl border border-gray-200 dark:border-[#30363d] p-2 rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-black/50"
+                      aria-label="Edit and recompose"
+                      className="fixed inset-x-0 bottom-0 sm:left-auto sm:right-4 sm:top-4 sm:bottom-auto z-[131] w-full sm:w-[40rem] max-h-[85dvh] overflow-y-auto sm:max-w-[calc(100vw-2rem)] bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] rounded-t-2xl sm:rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-black/50"
                       style={{ transform: `translate(${refinePanelOffset.x}px, ${refinePanelOffset.y}px)` }}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {/* Header with title + close. Matches dismissibility
-                          of the prompt-editor modal so the panel can be
-                          closed from inside itself as well as via the
-                          in-image Wand2 toggle or outside-click. */}
-                      <div className="flex items-center justify-between gap-2 px-1 pb-1.5">
-                        <div className="flex min-w-0 items-center gap-1">
+                      {generation && version && <EditPanel execute={executeCreativeAction} generation={generation} version={version} route={creativeRoute} onResult={onCreativeResult}
+                        colors={activeColors ?? getColors(generation.config.colorSchemeId)}
+                        brandLockControl={brandLockControl} prepareBrandLock={prepareBrandLock}
+                        fonts={activeFonts ?? getBrandGuidelineFonts(options.visualStyles.find(style => style.id === generation.config.visualStyleId)?.description, generation.config.customInstructions)}
+                        onClose={() => setIsRefinePanelOpen(false)}
+                        headerActions={<>
                           <button
                             type="button"
                             onPointerDown={handleRefinePanelDragStart}
@@ -2855,16 +2883,11 @@ ${version.svgCode}
                             onDoubleClick={resetRefinePanelOffset}
                             onKeyDown={handleRefinePanelMoveKeyDown}
                             aria-label="Move refine panel. Use arrow keys to move and Home to reset."
-                            className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 group/move relative h-7 w-7 shrink-0 touch-none cursor-grab active:cursor-grabbing inline-flex items-center justify-center rounded-md text-slate-400 hover:bg-gray-100 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-teal/70 dark:text-slate-500 dark:hover:bg-[#21262d] dark:hover:text-slate-200"
+                            className="hidden sm:inline-flex [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 group/move relative h-7 w-7 shrink-0 touch-none cursor-grab active:cursor-grabbing items-center justify-center rounded-md text-slate-400 hover:bg-gray-100 hover:text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand-teal/70 dark:text-slate-500 dark:hover:bg-[#21262d] dark:hover:text-slate-200"
                           >
                             <GripVertical size={14} />
                             <Tip text="Drag to move · double-click to reset" />
                           </button>
-                          <span className="inline-flex items-center gap-1.5 truncate text-[12px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                            <Wand2 size={12} className="shrink-0 text-brand-teal" />
-                            Refine &amp; Recompose
-                          </span>
-                        </div>
                         <button
                           type="button"
                           onClick={() => setIsRefinePanelOpen(false)}
@@ -2874,7 +2897,7 @@ ${version.svgCode}
                           <X size={14} />
                           <Tip text="Close refine panel" side="top" align="right" />
                         </button>
-                      </div>
+                        </>}>
                       <div className="px-1 pb-1 flex flex-wrap items-center gap-2">
                         <div className="min-w-[180px] flex-1">
                           <RichSelect
@@ -2914,7 +2937,7 @@ ${version.svgCode}
                             recomposeDisabled
                               ? 'bg-gray-100 dark:bg-[#21262d] text-slate-400 dark:text-slate-500 border-gray-200 dark:border-[#30363d] cursor-not-allowed opacity-50'
                               : 'bg-white dark:bg-[#161b22] text-slate-700 dark:text-slate-200 border-gray-200 dark:border-[#30363d] hover:bg-brand-teal hover:border-brand-teal hover:text-[#0d1117] shadow-sm'
-                          } ${FOCUS_RING}`}
+                          } [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 ${FOCUS_RING}`}
                           aria-label={`Recompose image from ${resizeSourceAspectRatio || 'current'} to ${resizeAspectLabel} while preserving style`}
                         >
                           {isResizingCanvas ? <RefreshCw size={12} className="animate-spin" /> : <Maximize2 size={12} />}
@@ -2938,14 +2961,14 @@ ${version.svgCode}
                           Open full editor
                         </button>
                       </div>
-                      <form onSubmit={handleRefineSubmit} className="flex gap-2 items-center">
+                      <form onSubmit={handleRefineSubmit} className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
                         <textarea
                           value={refinementInput}
                           onChange={(e) => setRefinementInput(e.target.value)}
                           onKeyDown={handleInlinePromptKeyDown}
                           placeholder={isSvg ? "Refine this SVG (e.g. 'Add a subtle gradient')…" : "Refine this image (e.g. 'Make the background darker')…"}
                           rows={1}
-                          className="flex-1 h-11 max-h-11 p-3 bg-transparent text-sm leading-snug text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal resize-none overflow-hidden"
+                          className="flex-1 basis-full sm:basis-auto min-w-0 h-11 max-h-11 p-3 bg-transparent text-sm leading-snug text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal resize-none overflow-hidden"
                           disabled={refinementControlsLocked}
                         />
                         <span className="relative inline-flex shrink-0">
@@ -3024,8 +3047,9 @@ ${version.svgCode}
                         {applyRefinementDisabled && <span id={`${disabledTipId}-apply`} className="sr-only">{applyRefinementTip}</span>}
                         </span>
                       </form>
+                      </EditPanel>}
                     </div>
-                  </>
+                  </>, document.body
                 )}
               </div>
 
@@ -3090,6 +3114,16 @@ ${version.svgCode}
 
               {/* Build Studio — turn this image into a sequential reveal
                   animation (draw boxes, zoom/fade-in tour) and export MP4. */}
+              <ActionButton onClick={() => { if (generation && version) onTranslate?.(generation, version); }} tooltip="Translate text"
+                description={creativeRoute ? 'Nano Banana 3 preserves layout, fonts and colors. 2 credits per image and language at 1K or 2K. Choose languages and see the total before spending.' : 'Translate with Nano Banana 3. Sign in with credits or your own Gemini key. 2 credits per image and language at 1K or 2K.'}>
+                <Languages size={18} />
+              </ActionButton>
+              <ActionButton onClick={() => { if (creativeRoute) setLayersOpen(true); }} tooltip="Split into layers"
+                description={creativeRoute ? 'Nano Banana 3 separates this image into 3 to 6 editable PNG layers. Choose a count and see the price before confirming.' : 'Split into layers with Nano Banana 3. Needs a PixTaffy account with credits or your own Gemini key.'}>
+                <Layers size={18} />
+              </ActionButton>
+              {layersOpen && generation && version && <LayersPanel key={`${generation.id}:${version.id}`} generation={generation} version={version} route={creativeRoute}
+                onChange={onLayersChange || (() => {})} onClose={() => setLayersOpen(false)} />}
               {onOpenBuildStudio && (
                 <ActionButton
                   onClick={onOpenBuildStudio}
@@ -3211,6 +3245,7 @@ ${version.svgCode}
 
               {/* Unified Download menu (this + all) */}
               <DownloadMenu
+                creativeRoute={creativeRoute} onCreativeResult={onCreativeResult}
                 mode="this-and-all"
                 currentGeneration={generation}
                 // In the main tile viewer, "Download all" should scope to the
@@ -3543,6 +3578,7 @@ ${version.svgCode}
             // surrounded by black — the bug this fixes.
             <img
               src={renderImageSrc || version.imageUrl}
+              style={version.hasAlpha ? { backgroundColor: '#e2e8f0', backgroundImage: 'conic-gradient(#94a3b8 25%, transparent 0 50%, #94a3b8 0 75%, transparent 0)', backgroundSize: '20px 20px' } : undefined}
               alt="Generated output (fullscreen)"
               className="w-screen h-screen object-contain block"
               draggable={false}

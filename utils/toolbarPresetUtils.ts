@@ -1,3 +1,4 @@
+import { normalizeBrandLock } from '../services/brandLockService';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 import { ToolbarPreset } from '../types';
 
@@ -21,6 +22,7 @@ export const presetToolbarDiffersFromSnapshot = (
   current: ToolbarPresetSnapshot
 ): boolean => {
   return (
+    JSON.stringify(normalizeBrandLock(preset.brandLock)) !== JSON.stringify(normalizeBrandLock(current.brandLock)) ||
     (preset.graphicTypeId || undefined) !== (current.graphicTypeId || undefined) ||
     (preset.visualStyleId || undefined) !== (current.visualStyleId || undefined) ||
     (preset.colorSchemeId || undefined) !== (current.colorSchemeId || undefined) ||
@@ -49,6 +51,7 @@ export const sanitizeToolbarPreset = (raw: unknown): ToolbarPreset | null => {
     name: trimmedName,
     createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
   };
+  if (p.brandLock) { try { preset.brandLock = normalizeBrandLock(p.brandLock); } catch { return null; } }
   if (p.graphicTypeId) preset.graphicTypeId = p.graphicTypeId;
   if (p.visualStyleId) preset.visualStyleId = p.visualStyleId;
   if (p.colorSchemeId) preset.colorSchemeId = p.colorSchemeId;

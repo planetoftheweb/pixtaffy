@@ -1,3 +1,17 @@
+import { isOwnedStoredGeneration, cacheStoredGeneration } from './services/referenceDelivery';
+import { isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from './utils/geminiImageCapabilities';
+import { TranslatePanel } from './components/TranslatePanel';
+import { TranslateBatchProgress } from './components/TranslateBatchProgress';
+import { buildTranslateRequest, runTranslateBatch, translateRows, type TranslateItem, type TranslateRow } from './services/translateService';
+import { prepareCreativeSource, runCreativeAction } from './services/creativeActionService';
+import { sanitizeEditText } from './services/editActionService';
+import { activeBrand, emptyBrandLock, normalizeBrandLock, prepareBrandLock, resolveBrandReference, isBrandLockModel, appendBrandLock, downscaleBrandReference, brandUploadCacheKey, persistBrandUpload } from './services/brandLockService';
+import { getVersionOriginalBlob } from './services/batchExportService';
+import type { BrandLockSettings, BrandLockReferenceRef } from './types';
+import type { BrandLockCandidate } from './components/BrandLockControl';
+import type { CreativeResultHandler } from './components/EditPanel';
+import { cacheImageBlob } from './services/imageCache';
+import type { GenerationLayerSet } from './types';
 import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './utils/geminiImageCapabilities';
 import { normalizeLegacyModelId, normalizeLegacyOpenRouterModels } from './utils/legacyModelNormalizer';
 import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate, shouldShowGuestCreditsIssue } from './utils/startupGate';
@@ -82,7 +96,8 @@ import {
 } from './services/timeEstimationService';
 import { detectLikelyCanvasPadding } from './services/recomposeQualityService';
 import { toMarkLabel } from './services/versionUtils';
-import { buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob } from './services/imageCache';
+import { applyEditResult, undoEditVersion, applyLayerSet, undoLayerVersion } from './services/layerService';
+import { cacheBlobByKey, layerCacheKey, getLayerBlob, buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob, getCachedBlobByKey } from './services/imageCache';
 import { fetchProfileThumbnailDataUrl } from './services/imageService';
 import { friendlyAiAssistError } from './services/aiAssistGuard';
 import { billingService, makeRequestId, SITE_FUNDED_MODEL_MILLICREDITS, getSiteFundedMillicredits, type BillingState } from './services/billingService';
@@ -606,6 +621,44 @@ const App: React.FC = () => {
 
   const [currentGeneration, setCurrentGeneration] = useState<Generation | null>(null);
   const [history, setHistory] = useState<Generation[]>([]);
+  const [brandLock, setBrandLock] = useState<BrandLockSettings>(emptyBrandLock);
+  const [brandUploads, setBrandUploads] = useState<BrandLockCandidate[]>([]);
+  const brandUploadOwner = user?.id || 'guest';
+  useEffect(() => {
+    let cancelled = false;
+    setBrandUploads([]);
+    void Promise.all(brandLock.referenceIds.filter(ref => ref.source === 'upload').map(async ref => {
+      const blob = await getCachedBlobByKey(brandUploadCacheKey(brandUploadOwner, ref.id));
+      return blob ? { ref, label: 'Uploaded brand asset' } : null;
+    })).then(items => { if (!cancelled) setBrandUploads(items.filter((item): item is BrandLockCandidate => item !== null)); });
+    return () => { cancelled = true; };
+  }, [brandUploadOwner, brandLock.referenceIds]);
+  const activeBrandData = useMemo(() => activeBrand(config, brandColors, visualStyles), [config, brandColors, visualStyles]);
+  const brandCandidates = useMemo<BrandLockCandidate[]>(() => [...history.flatMap(generation => generation.versions.slice().reverse().map((version, index) => ({
+    ref: { id: `${generation.id}:${version.id}`, source: 'generation' as const, generationId: generation.id, versionId: version.id, ...(generation.folderId ? { folderId: generation.folderId } : {}) },
+    label: `${generation.config.prompt.slice(0, 50) || 'Generation'} · ${version.label}`, imageUrl: version.imageUrl, latestForFolder: index === 0,
+  }))), ...brandUploads], [history, brandUploads]);
+  const resolveBrandBlob = async (ref: BrandLockReferenceRef): Promise<Blob> => {
+    if (ref.source === 'upload') {
+      const upload = await getCachedBlobByKey(brandUploadCacheKey(brandUploadOwner, ref.id));
+      if (upload) return upload;
+      throw new Error('Uploaded brand reference is unavailable on this device. Restore the upload or remove its id before generating.');
+    }
+    const resolved = resolveBrandReference(ref, history);
+    if (!resolved) throw new Error(`Brand reference ${ref.id} is unavailable. Remove it or restore its source.`);
+    return getVersionOriginalBlob(resolved.generation.id, resolved.version);
+  };
+  const uploadBrandReference = async (file: File): Promise<BrandLockCandidate> => {
+    const prepared = await downscaleBrandReference(file);
+    const blob = new Blob([Uint8Array.from(atob(prepared.base64Data), c => c.charCodeAt(0))], { type: prepared.mimeType });
+    const id = `upload-${crypto.randomUUID()}`;
+    const ref = await persistBrandUpload(brandUploadOwner, { id, source: 'upload' }, blob, { write: cacheBlobByKey, read: getCachedBlobByKey });
+    const candidate: BrandLockCandidate = { ref, label: file.name };
+    setBrandUploads(prev => [...prev, candidate]);
+    return candidate;
+  };
+  const prepareActiveBrandLock = (source = 0, mask = 0) => prepareBrandLock(brandLock, activeBrandData.colors, activeBrandData.fonts, resolveBrandBlob, source, mask);
+
   // Folder state. `folders` is hydrated from the user doc (or localStorage
   // for guests) on every auth change. New generations land in whichever
   // folder the gallery is currently showing (`galleryViewFolderId`).
@@ -2007,6 +2060,7 @@ const App: React.FC = () => {
     let jobId = '';
     let batchReservationId: string | null = null;
     try {
+      if (brandLock.enabled && !user) throw new Error('Sign in with credits or add your provider key to run Brand Lock.');
       if (!config.prompt.trim()) {
         throw new Error('Enter a prompt before generating.');
       }
@@ -2127,6 +2181,8 @@ const App: React.FC = () => {
         );
       }
 
+      if (brandLock.enabled && modelIdsToRun.some(id => !isBrandLockModel(id))) throw new Error('Brand Lock requires Nano Banana 3 for every selected model.');
+      const runBrandLock = await prepareActiveBrandLock(promptImageStyleReference ? 1 : 0);
       const safeAspectRatioPrimary = getSafeAspectRatioForModel(selectedModel, config.aspectRatio, aspectRatios);
       const safeConfig = safeAspectRatioPrimary === config.aspectRatio ? config : { ...config, aspectRatio: safeAspectRatioPrimary };
       if (safeAspectRatioPrimary !== config.aspectRatio) {
@@ -2310,11 +2366,19 @@ const App: React.FC = () => {
 
           const jobStart = performance.now();
           const geminiImageOptions = getGeminiImageOptions(modelId);
+          if (runBrandLock) Object.assign(geminiImageOptions, { brandLock: runBrandLock });
           let result;
           if (usePixTaffyCredits) {
+            const creditReferences = runBrandLock ? [...runBrandLock.references] : [];
+            if (runBrandLock && activeStyleReference) {
+              const image = activeStyleReference.image;
+              const blob = image.base64Data ? new Blob([Uint8Array.from(atob(image.base64Data), c => c.charCodeAt(0))], { type: image.mimeType }) : await fetch(image.imageUrl).then(response => { if (!response.ok) throw new Error('Style reference unavailable.'); return response.blob(); });
+              creditReferences.unshift(await downscaleBrandReference(blob));
+            }
             result = await billingService.generateWithCredits({
               modelId,
-              prompt: structuredPrompt,
+              prompt: appendBrandLock(structuredPrompt, runBrandLock),
+              ...(creditReferences.length ? { references: creditReferences } : {}),
               aspectRatio: requestConfig.aspectRatio,
               background: supportsBackgroundControl(modelId) ? runOpenAIBackground : undefined,
               imageSize: geminiImageSize,
@@ -2370,10 +2434,11 @@ const App: React.FC = () => {
           const isSvgResult = result?.mimeType === 'image/svg+xml';
           const hasUsableBytes = isSvgResult
             ? Boolean(result?.svgCode && result.svgCode.trim().length > 0)
-            : Boolean(result?.base64Data && result.base64Data.length > 100);
+            : Boolean(result?.base64Data && result.base64Data.length > 100) || isOwnedStoredGeneration(result, runUser?.id);
           if (!hasUsableBytes) {
             throw new Error('Model returned an empty image - skipping');
           }
+          if (result.storagePath && !isOwnedStoredGeneration(result, runUser?.id)) throw new Error('Invalid stored image delivery.');
           const actualModelId = result.modelId || modelId;
 
           // Append into the SHARED tile for this top-level prompt entry. The
@@ -2405,6 +2470,7 @@ const App: React.FC = () => {
               }
               sharedBatchGenerations[promptEntryIndex] = generation;
               await historyService.saveGeneration(runUser, generation);
+              await cacheStoredGeneration(result, generation.id, generation.versions[0].id, cacheImageBlob);
               return generation;
             }
             const nextNumber = sharedBatchGeneration.versions.length + 1;
@@ -2424,6 +2490,7 @@ const App: React.FC = () => {
             };
             sharedBatchGenerations[promptEntryIndex] = updated;
             await historyService.updateGeneration(runUser, updated);
+            await cacheStoredGeneration(result, updated.id, newVersion.id, cacheImageBlob);
             return updated;
           });
 
@@ -2600,8 +2667,20 @@ const App: React.FC = () => {
   const runRefineOn = async (
     targetGeneration: Generation,
     baseVersion: GenerationVersion,
-    refinementText: string
+    refinementText: string,
+    applyBrandLock = false
   ): Promise<Generation> => {
+    if (applyBrandLock && brandLock.enabled) {
+      if (!user) throw new Error('Sign in with credits or a provider key to edit with Brand Lock.');
+      const lock = await prepareActiveBrandLock(1);
+      const prepared = await prepareCreativeSource(await getVersionOriginalBlob(targetGeneration.id, baseVersion));
+      if (!isSupportedSourceAspect(prepared.width, prepared.height)) throw new Error(SUPPORTED_SOURCE_ASPECT_MESSAGE);
+      const route = getApiKeyForModel('gemini-nano-banana-3') ? 'key' as const : 'credits' as const;
+      const result = await runCreativeAction({ route, signal: new AbortController().signal, request: { kind: 'edit_object', route, idempotencyKey: makeRequestId('brand-edit'), generationId: targetGeneration.id, versionId: baseVersion.id, source: prepared.source, params: { imageSize: prepared.imageSize, action: 'edit', prompt: appendBrandLock(sanitizeEditText(refinementText), lock, 2000) }, ...(lock?.references.length ? { references: lock.references } : {}) } });
+      if (result === 'cancelled') return targetGeneration;
+      await handleCreativeResult(targetGeneration.id, baseVersion.id, result, { action: 'edit' });
+      return historyRef.current.find(g => g.id === targetGeneration.id) || targetGeneration;
+    }
     const currentGeneration = targetGeneration;
     {
         if (!user) {
@@ -2716,7 +2795,7 @@ const App: React.FC = () => {
 
       setError(null);
       try {
-        await runRefineOn(latest, getCurrentVersion(latest), refinementText);
+        await runRefineOn(latest, getCurrentVersion(latest), refinementText, true);
       } catch (err: any) {
         setError(err.message || 'Failed to refine image.');
       } finally {
@@ -2812,6 +2891,9 @@ const App: React.FC = () => {
           folderId,
           user.preferences.systemPrompt
         );
+        if (brandLock.enabled && !isBrandLockModel(selectedModel)) throw new Error('Brand Lock requires Nano Banana 3.');
+        const rerunBrandLock = await prepareActiveBrandLock();
+        const geminiImageOptions = { ...getGeminiImageOptions(selectedModel), ...(rerunBrandLock ? { brandLock: rerunBrandLock } : {}) };
         const structuredPrompt = buildStructuredPrompt(rerunConfig);
         const runQuality = user.preferences.settings?.openaiImageQuality || 'auto';
         const runBackground = normalizeOpenAIImageBackground(
@@ -2888,6 +2970,124 @@ const App: React.FC = () => {
   // clears the star; calling with a different id moves the star. Persists to
   // the same storage as every other generation mutation so the choice
   // survives reload + cross-device sync.
+  const layerUndoRef = useRef<{ generationId: string; versionId: string } | null>(null);
+  useEffect(() => {
+    const undo = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== 'z') return;
+      if ((event.target as HTMLElement)?.closest('input, textarea, [contenteditable="true"], [aria-label="Build Studio"]')) return;
+      const current = currentGenerationRef.current;
+      const translated = current?.versions.filter(version => version.editMetadata?.action === 'translate').at(-1);
+      const pending = layerUndoRef.current?.generationId === current?.id ? layerUndoRef.current
+        : translated && current ? { generationId: current.id, versionId: translated.id } : null;
+      if (!pending || current?.id !== pending.generationId) return;
+      event.preventDefault();
+      const next = current.versions.find(v => v.id === pending.versionId)?.type === 'layers'
+        ? undoLayerVersion(current, pending.versionId) : undoEditVersion(current, pending.versionId);
+      layerUndoRef.current = null;
+      currentGenerationRef.current = next; setCurrentGeneration(next);
+      historyRef.current = historyRef.current.map(g => g.id === next.id ? next : g); setHistory(historyRef.current);
+      void historyService.updateGeneration(user, next).catch(() => setError('The undo could not be saved.'));
+    };
+    window.addEventListener('keydown', undo);
+    return () => window.removeEventListener('keydown', undo);
+  }, [user]);
+  const [translateItems, setTranslateItems] = useState<TranslateItem[] | null>(null);
+  const [translateError, setTranslateError] = useState('');
+  const [translationRows, setTranslationRows] = useState<TranslateRow[]>([]);
+  const translateSources = useRef(new Map<string, Awaited<ReturnType<typeof prepareCreativeSource>>>());
+  const translationAbort = useRef<AbortController | null>(null);
+  const translationPreparation = useRef(0);
+  const translationStarting = useRef(false);
+  const openTranslate = async (generations: Generation[], sourceVersion?: GenerationVersion) => {
+    if (!generations.length) { setError('Select at least one image to translate.'); return; }
+    if (translationAbort.current && !translationAbort.current.signal.aborted) { setError('Finish or cancel the current translation batch first.'); return; }
+    const preparation = ++translationPreparation.current;
+    const items = generations.map(generation => ({ generationId: generation.id, versionId: (sourceVersion || generation.versions[generation.versions.length - 1]).id, imageSize: '2K' as const }));
+    setTranslateError('Preparing source images. No requests have been sent.'); setTranslateItems(items);
+    if (items.length > 20) { setTranslateError('Choose at most 20 images. Each target language adds one request per image.'); return; }
+    try {
+      const preparedItems: TranslateItem[] = [];
+      for (const item of items) {
+        const generation = generations.find(g => g.id === item.generationId)!;
+        const version = generation.versions.find(v => v.id === item.versionId)!;
+        const source = await prepareCreativeSource(await getVersionOriginalBlob(generation.id, version));
+        if (!isSupportedSourceAspect(source.width, source.height)) throw new Error(SUPPORTED_SOURCE_ASPECT_MESSAGE);
+        if (preparation !== translationPreparation.current) return;
+        translateSources.current.set(`${item.generationId}:${item.versionId}`, source);
+        preparedItems.push({ ...item, imageSize: source.imageSize });
+      }
+      await prepareActiveBrandLock(1);
+      if (preparation !== translationPreparation.current) return;
+      setTranslateItems(preparedItems); setTranslateError('');
+    } catch (error) { if (preparation === translationPreparation.current) setTranslateError(error instanceof Error ? error.message : 'The source could not be loaded. Try an image available on this device.'); }
+  };
+  const startTranslate = async (languages: string[], glossary: string[]) => {
+    if (!user || !translateItems || translationStarting.current) return;
+    const preparation = translationPreparation.current;
+    translationStarting.current = true; setTranslateError('Preparing Brand Lock. No requests have been sent.');
+    try {
+      const lock = await prepareActiveBrandLock(1);
+      if (preparation !== translationPreparation.current) return;
+      const rows = translateRows(translateItems, languages, makeRequestId('translate'));
+      const route = getApiKeyForModel('gemini-nano-banana-3') ? 'key' as const : 'credits' as const;
+      const requests = new Map(rows.map(row => [row.idempotencyKey, buildTranslateRequest(row,
+        translateSources.current.get(`${row.generationId}:${row.versionId}`)!.source, route, glossary, lock)]));
+      const controller = new AbortController(); translationAbort.current = controller;
+      setTranslateItems(null); setTranslationRows(rows);
+      await runTranslateBatch({ rows, signal: controller.signal, onProgress: setTranslationRows,
+        execute: row => runCreativeAction({ route, signal: controller.signal, request: requests.get(row.idempotencyKey)! }),
+        onResult: (row, result) => handleCreativeResult(row.generationId, row.versionId, result, { action: 'translate', language: row.language }),
+      });
+      if (translationAbort.current === controller) translationAbort.current = null;
+    } catch (error) { setTranslateError(error instanceof Error ? error.message : 'Unable to prepare translation.'); }
+    finally { translationStarting.current = false; }
+  };
+
+  const handleLayersChange = async (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion = false, balanceMilliCredits?: number) => {
+    const source = currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : historyRef.current.find(g => g.id === generationId);
+    if (!source) throw new Error('The source generation is unavailable.');
+    if (typeof balanceMilliCredits === 'number') {
+      setBillingState(current => current ? { ...current, balanceMilliCredits, balanceCredits: balanceMilliCredits / 1000 } : current);
+      billingService.clearCache();
+    }
+    const next = applyLayerSet(source, versionId, layers, crypto.randomUUID(), createVersion);
+    const selected = next.versions[next.currentVersionIndex];
+    // Cache under the new version before persistence or any Storage upload.
+    await Promise.all(layers.layers.map(async layer => {
+      try {
+        await cacheBlobByKey(layerCacheKey(generationId, selected.id, layer.id), await getLayerBlob(generationId, versionId, layer));
+      } catch {
+        console.warn('[App] Layers saved on server; local layer cache could not be seeded.');
+      }
+    }));
+    if (selected.id !== versionId) layerUndoRef.current = { generationId, versionId: selected.id };
+    historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g);
+    setHistory(historyRef.current);
+    if (currentGenerationRef.current?.id === generationId) { setCurrentGeneration(next); currentGenerationRef.current = next; }
+    await historyService.updateGeneration(user, next);
+  };
+
+  const handleCreativeResult: CreativeResultHandler = async (generationId, versionId, result, metadata) => {
+    const source = historyRef.current.find(g => g.id === generationId)
+      || (currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : null);
+    if (!source || result.outputs.length !== 1) throw new Error('The source or result is unavailable.');
+    if (typeof result.balanceMilliCredits === 'number') setBillingState(current => current ? { ...current, balanceMilliCredits: result.balanceMilliCredits!, balanceCredits: result.balanceMilliCredits! / 1000 } : current);
+    const next = applyEditResult(source, versionId, result.outputs[0], metadata);
+    const selected = next.versions[next.currentVersionIndex];
+    layerUndoRef.current = { generationId, versionId: selected.id };
+    historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g); setHistory(historyRef.current);
+    if (currentGenerationRef.current?.id === generationId) { currentGenerationRef.current = next; setCurrentGeneration(next); }
+    await historyService.updateGeneration(user, next);
+    // The server already stored and billed this result. Keep its URL even if
+    // Storage is blocked locally. No client upload is needed for this version.
+    try {
+      const response = await fetch(selected.imageUrl);
+      if (response.ok) await cacheImageBlob(generationId, selected.id, await response.blob());
+    } catch {
+      console.warn('[App] Result saved; local image cache could not be seeded.');
+    }
+  };
+
   const handleToggleStarred = useCallback(
     (versionId: string) => {
       const current = currentGenerationRef.current;
@@ -3359,6 +3559,7 @@ const App: React.FC = () => {
 
     const tempStyles: VisualStyleDefinition[] = selected.visualStyles.map((s, i) => ({
         ...s,
+        ...(selected.fonts?.length ? { fonts: [...new Set([...(s.fonts || []), ...selected.fonts])] } : {}),
         id: `analyzed-style-${Date.now()}-${i}`,
         authorId: user?.id || 'temp',
         authorName: user?.name || 'You',
@@ -3399,7 +3600,7 @@ const App: React.FC = () => {
                 await resourceService.addCustomItem('brand_colors', { name: item.name, colors: item.colors }, user.id, scope);
             }
             for (const item of selected.visualStyles) {
-                await resourceService.addCustomItem('visual_styles', { name: item.name, description: item.description }, user.id, scope);
+                await resourceService.addCustomItem('visual_styles', { name: item.name, description: item.description, ...(selected.fonts?.length || item.fonts?.length ? { fonts: [...new Set([...(item.fonts || []), ...(selected.fonts || [])])] } : {}) }, user.id, scope);
             }
             for (const item of selected.graphicTypes) {
                 await resourceService.addCustomItem('graphic_types', { name: item.name }, user.id, scope);
@@ -3589,6 +3790,7 @@ const App: React.FC = () => {
     if (!user) throw new Error('Log in to save presets.');
     const instructions = (customInstructions ?? config.customInstructions)?.trim();
     const snapshot: Omit<ToolbarPreset, 'id' | 'name' | 'createdAt'> = {
+      brandLock: normalizeBrandLock(brandLock),
       graphicTypeId: config.graphicTypeId || undefined,
       visualStyleId: config.visualStyleId || undefined,
       colorSchemeId: config.colorSchemeId || undefined,
@@ -3610,6 +3812,7 @@ const App: React.FC = () => {
   };
 
   const handleApplyPreset = (preset: ToolbarPreset) => {
+    setBrandLock(normalizeBrandLock(preset.brandLock));
     preset = { ...preset, selectedModel: preset.selectedModel ? normalizeLegacyModelId(preset.selectedModel) : undefined };
     // Apply only the fields the preset actually carries - leave the rest
     // untouched so partial presets compose with the user's current setup.
@@ -3676,6 +3879,7 @@ const App: React.FC = () => {
   const handleUpdatePreset = async (presetId: string) => {
     if (!user) throw new Error('Log in to update presets.');
     const snapshot: Omit<ToolbarPreset, 'id' | 'name' | 'createdAt'> = {
+      brandLock: normalizeBrandLock(brandLock),
       graphicTypeId: config.graphicTypeId || undefined,
       visualStyleId: config.visualStyleId || undefined,
       colorSchemeId: config.colorSchemeId || undefined,
@@ -3692,6 +3896,7 @@ const App: React.FC = () => {
   };
 
   const buildToolbarPresetSnapshot = useCallback((): ToolbarPresetSnapshot => ({
+    brandLock: normalizeBrandLock(brandLock),
     customInstructions: config.customInstructions?.trim() || undefined,
     graphicTypeId: config.graphicTypeId || undefined,
     visualStyleId: config.visualStyleId || undefined,
@@ -3703,6 +3908,7 @@ const App: React.FC = () => {
     openaiImageQuality: user?.preferences.settings?.openaiImageQuality,
     openaiImageBackground: user?.preferences.settings?.openaiImageBackground,
   }), [
+    brandLock,
     config.customInstructions,
     config.graphicTypeId,
     config.visualStyleId,
@@ -4533,7 +4739,8 @@ const App: React.FC = () => {
       ) : (
         <>
           {/* Toolbar & Controls */}
-          <ControlPanel 
+          <ControlPanel
+            brandLockControl={{ settings: brandLock, onChange: setBrandLock, ...activeBrandData, candidates: brandCandidates, folders, onUpload: uploadBrandReference }}
             config={config} 
             setConfig={setConfig} 
             onGenerate={handleGenerate}
@@ -4964,6 +5171,13 @@ const App: React.FC = () => {
                 lands at the top of the page on load. */}
             {(currentGeneration || hasRunningGenerationJobs || history.length === 0) && (
               <ImageDisplay
+                activeColors={activeBrandData.colors} activeFonts={activeBrandData.fonts}
+                brandLockControl={{ settings: brandLock, onChange: setBrandLock, ...activeBrandData, candidates: brandCandidates, folders, onUpload: uploadBrandReference }}
+                prepareBrandLock={prepareActiveBrandLock}
+                creativeRoute={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null}
+                onTranslate={(generation, version) => { void openTranslate([generation], version); }}
+                onCreativeResult={handleCreativeResult}
+                onLayersChange={handleLayersChange}
                 generation={currentGeneration}
                 onRefine={handleRefine}
                 onRerun={handleRerun}
@@ -5049,7 +5263,13 @@ const App: React.FC = () => {
                 You have {history.length.toLocaleString()} of {billingState.historyLimit.toLocaleString()} saved generations. Export anything you want to keep before the oldest complete entries roll off.
               </div>
             )}
+            {translateItems && <TranslatePanel items={translateItems} route={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null} error={translateError} onClose={() => { translationPreparation.current++; setTranslateItems(null); }} onStart={(languages, glossary) => { void startTranslate(languages, glossary); }} />}
+            {translationRows.length > 0 && <TranslateBatchProgress rows={translationRows} onCancel={() => {
+              if (translationRows.some(row => row.state === 'running' || row.state === 'queued')) translationAbort.current?.abort();
+              else setTranslationRows([]);
+            }} />}
             <RecentGenerations
+              onTranslate={generations => { void openTranslate(generations); }}
               hasPreviewAbove={!!currentGeneration || hasRunningGenerationJobs || history.length === 0}
               toolbarCollapsed={isToolbarCollapsed}
               history={history}

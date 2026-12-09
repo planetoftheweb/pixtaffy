@@ -9,7 +9,7 @@ function load(path, dependencies = {}, globals = {}) {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
     { exports, console: { warn() {}, error() {} }, ...globals,
-      require: name => { if (name in dependencies) return dependencies[name]; throw new Error(`Missing mock ${name}`); } });
+      require: name => { if (/brandLockService$/.test(name)) return load('services/brandLockService.ts', { './editActionService': load('services/editActionService.ts') }); if (name in dependencies) return dependencies[name]; throw new Error(`Missing mock ${name}`); } });
   return exports;
 }
 const capabilities = load('functions/src/geminiImageCapabilities.ts');
@@ -274,7 +274,7 @@ class MockHttpsError extends Error {
 }
 function evaluate(source, globals) {
   const exports = {};
-  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, ...globals });
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, validateGenerationReferences: value => { assert.equal(value, undefined); return []; }, ...globals });
   return exports;
 }
 
@@ -427,6 +427,7 @@ function serverUserKeyAdapter({ openRouter, generateContent, create, resolveKey 
   const source = read('functions/src/userApiKeys.ts');
   const section = source.slice(source.indexOf('export const generateWithUserKey ='), source.indexOf('// Admin tables cannot'));
   return evaluate(section, {
+    storeReferenceGeneration: async () => ({ imageUrl: 'https://synthetic.invalid/reference.png', storagePath: 'users/synthetic/history/job/result.png', mimeType: 'image/png' }),
     ...capabilities, normalizeLegacyModelId: normalizer.normalizeLegacyModelId,
     onCall: (_options, handler) => handler, options: {}, enabled: async () => 'synthetic-user',
     resolveUserApiKey: resolveKey, HttpsError: MockHttpsError,

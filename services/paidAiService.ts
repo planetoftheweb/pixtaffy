@@ -99,6 +99,7 @@ export const analyzeBrandGuidelinesPaid = async (file: File): Promise<BrandGuide
     },
   });
   return {
+    ...(Array.isArray(result.fonts) ? { fonts: result.fonts.filter((font): font is string => typeof font === 'string') } : {}),
     brandColors: Array.isArray(result.brandColors) ? result.brandColors : [],
     visualStyles: Array.isArray(result.visualStyles) ? result.visualStyles : [],
     graphicTypes: Array.isArray(result.graphicTypes) ? result.graphicTypes : [],

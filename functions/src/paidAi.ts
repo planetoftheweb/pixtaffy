@@ -1,4 +1,5 @@
-import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
+import { storeReferenceGeneration } from './generationStorage';
+import { assertNb3InputImageCount, normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { geminiAssistCost } from "./geminiRates";
 import { enforceRateLimit } from './rateLimit';
@@ -60,7 +61,7 @@ const ALLOWED_ORIGINS: Array<string | RegExp> = [
   /^http:\/\/127\.0\.0\.1:\d+$/,
 ];
 
-const baseOptions = {
+export const baseOptions = {
   region: REGION,
   cors: ALLOWED_ORIGINS,
   enforceAppCheck: true,
@@ -72,7 +73,7 @@ const db = () => getFirestore();
 const GUEST_DEVICE_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
 const GUEST_IP_DAILY_LIMIT = 5;
 
-function requireAuth(request: CallableRequest): { uid: string; isAdmin: boolean } {
+export function requireAuth(request: CallableRequest): { uid: string; isAdmin: boolean } {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Sign in to use PixTaffy AI.");
   return { uid, isAdmin: request.auth?.token?.admin === true };
@@ -88,7 +89,7 @@ function validateIdempotencyKey(value: unknown): string {
 const dateKey = () => new Date().toISOString().slice(0, 10);
 const holdExpiry = (day: string) => Timestamp.fromMillis(Date.parse(`${day}T00:00:00Z`) + 3 * 24 * 60 * 60 * 1_000);
 
-export async function reserveSpendCapacity(provider: "openrouter" | "gemini", maximumCostUsd: number, holdId?: string): Promise<void> {
+export async function reserveSpendCapacity(provider: "openrouter" | "gemini" | "gemini_image", maximumCostUsd: number, holdId?: string): Promise<void> {
   const day = holdId ? holdId.slice(0, 10) : dateKey();
   const ref = db().doc(`systemSpend/${day}`);
   // Rules restrict systemSpend and its holds to admins; ordinary clients have no access.
@@ -100,11 +101,11 @@ export async function reserveSpendCapacity(provider: "openrouter" | "gemini", ma
     const spent = Number(snap.data()?.[`${provider}Usd`] ?? 0);
     const reservedField = `${provider}ReservedUsd`;
     const reserved = Number(snap.data()?.[reservedField] ?? 0);
-    const cap = provider === "openrouter" ? 25 : 5;
+    const cap = provider === "gemini" ? 5 : 25;
     if (spent + reserved + maximumCostUsd > cap) {
       throw new HttpsError(
         "unavailable",
-        `PixTaffy ${provider === "openrouter" ? "image generation" : "AI assist"} reached today's safety limit. BYOK generation is still available.`,
+        `PixTaffy ${provider === "gemini" ? "AI assist" : "image generation"} reached today's safety limit. BYOK generation is still available.`,
       );
     }
     tx.set(ref, { [reservedField]: reserved + maximumCostUsd, updatedAt: Date.now() }, { merge: true });
@@ -112,7 +113,7 @@ export async function reserveSpendCapacity(provider: "openrouter" | "gemini", ma
   });
 }
 
-export async function releaseSpendCapacity(provider: "openrouter" | "gemini", maximumCostUsd: number, holdId?: string): Promise<void> {
+export async function releaseSpendCapacity(provider: "openrouter" | "gemini" | "gemini_image", maximumCostUsd: number, holdId?: string): Promise<void> {
   const day = holdId ? holdId.slice(0, 10) : dateKey();
   const ref = db().doc(`systemSpend/${day}`);
   const holdRef = holdId ? db().doc(`systemSpend/${day}/holds/${holdId}`) : null;
@@ -129,7 +130,7 @@ export async function releaseSpendCapacity(provider: "openrouter" | "gemini", ma
 }
 
 export async function recordSpend(
-  provider: "openrouter" | "gemini",
+  provider: "openrouter" | "gemini" | "gemini_image",
   costUsd: number,
   modelOrAction: string,
   reservedCostUsd = 0,
@@ -162,7 +163,7 @@ export async function recordSpend(
     return { total, recorded: true };
   }).then(({ total, recorded }) => {
     if (!recorded) return total;
-    const warningThresholds = provider === "openrouter" ? [10, 20] : [2, 4];
+    const warningThresholds = provider === "gemini" ? [2, 4] : [10, 20];
     const crossed = warningThresholds.filter((threshold) => total >= threshold && total - safeCost < threshold);
     for (const threshold of crossed) {
       logger.warn("PixTaffy provider spend warning", { provider, thresholdUsd: threshold, totalUsd: total });
@@ -172,7 +173,7 @@ export async function recordSpend(
 }
 
 export async function recordSpendWithRetry(
-  provider: "gemini",
+  provider: "openrouter" | "gemini" | "gemini_image",
   costUsd: number,
   modelOrAction: string,
   reservedCostUsd: number,
@@ -216,7 +217,7 @@ export async function markAssistDeliveryFailed(
 const disabledModelRef = (modelId: string) =>
   db().doc(`paidAiDisabledModels/${createHash("sha256").update(modelId).digest("hex")}`);
 
-async function assertModelEnabled(modelId: string): Promise<void> {
+export async function assertModelEnabled(modelId: string): Promise<void> {
   const snap = await disabledModelRef(modelId).get();
   if (snap.data()?.disabled === true) {
     throw new HttpsError("failed-precondition", "This model is temporarily BYOK-only while its price is reviewed.");
@@ -513,6 +514,7 @@ export const generateGuestImage = onCall(
         user: createHash("sha256").update(`pixtaffy-guest:${uid}`).digest("hex"),
         title: "PixTaffy Guest Image",
       });
+      const actualCostUsd = generated.actualCostUsd ?? pricing.costCeilingUsd;
       const payload = {
         imageSize, background,
         imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,
@@ -531,19 +533,19 @@ export const generateGuestImage = onCall(
         reservation: { kind: "admin", reservationId: null, itemReservationId: null },
         payload,
         providerRequestId: generated.providerRequestId,
-        actualCostUsd: generated.actualCostUsd,
+        actualCostUsd,
         usage: generated.usage,
       };
       await writePaidDeliveryWithRetry(delivery);
       deliveryStored = true;
-      await recordSpend("openrouter", generated.actualCostUsd, `guest:${modelId}`, pricing.costCeilingUsd)
+      await recordSpend("openrouter", actualCostUsd, `guest:${modelId}`, pricing.costCeilingUsd)
         .then(() => { spendCapacityHeld = false; })
         .catch((error) => logger.error("Guest image spend settlement deferred", { error }));
-      if (generated.actualCostUsd > pricing.costCeilingUsd) {
+      if (actualCostUsd > pricing.costCeilingUsd) {
         await disabledModelRef(modelId).set({
           disabled: true,
           modelId,
-          actualCostUsd: generated.actualCostUsd,
+          actualCostUsd,
           costCeilingUsd: pricing.costCeilingUsd,
           disabledAt: Date.now(),
           reason: "guest_actual_cost_exceeded_ceiling",
@@ -554,7 +556,7 @@ export const generateGuestImage = onCall(
         installId,
         ip,
         providerRequestId: generated.providerRequestId,
-        actualCostUsd: generated.actualCostUsd,
+        actualCostUsd,
         idempotencyKey,
       });
       return payload;
@@ -576,6 +578,29 @@ export const generateGuestImage = onCall(
   },
 );
 
+// Reserve JSON and prompt overhead below the 10 MB callable request limit.
+export function assertInputPayloadBudget(data: unknown, parts: { base64Data: string }[]) {
+  if (parts.reduce((total, part) => total + part.base64Data.length, 0) > 9_000_000
+    || Buffer.byteLength(JSON.stringify(data), 'utf8') > 9_500_000) {
+    throw new HttpsError("invalid-argument", "Combined input images and request are too large. Use smaller source/mask images or fewer brand references before spending.");
+  }
+}
+
+export function validateGenerationReferences(value: unknown, model: string, sourceCount = 0): { base64Data: string; mimeType: string }[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new HttpsError("invalid-argument", "Invalid Brand Lock references.");
+  try { assertNb3InputImageCount(value.length + sourceCount); }
+  catch { throw new HttpsError("invalid-argument", "Nano Banana 3 allows 14 total input images, including the source and mask."); }
+  if (value.length && !['gemini-nano-banana-3', 'openrouter:google/gemini-nano-banana-3'].includes(model)) throw new HttpsError("failed-precondition", "Brand references require Nano Banana 3. OpenAI and other model routes cannot carry these references.");
+  const references = value.map(part => {
+    if (!part || !['image/png', 'image/jpeg', 'image/webp'].includes(part.mimeType) || typeof part.base64Data !== 'string'
+      || !part.base64Data.length || part.base64Data.length > 7_500_000 || !/^[a-z0-9+/]+={0,2}$/i.test(part.base64Data)) throw new HttpsError("invalid-argument", "References must be PNG, JPEG or WebP base64 bytes, never URLs or paths.");
+    return { base64Data: part.base64Data, mimeType: part.mimeType };
+  });
+  assertInputPayloadBudget(references, references);
+  return references;
+}
+
 export const generateWithCredits = onCall(
   { ...baseOptions, secrets: [OPENROUTER_API_KEY] },
   async (request) => {
@@ -588,13 +613,17 @@ export const generateWithCredits = onCall(
     if (supportsGeminiTransparentBackground(modelId) && background !== "auto") {
       throw new HttpsError("failed-precondition", "Explicit Nano Banana 3 backgrounds need your own Gemini key.");
     }
+    const references = validateGenerationReferences(request.data?.references, modelId);
+    if (request.data?.references !== undefined) assertInputPayloadBudget(request.data, references);
+    const deliveryLogError = (error: unknown) => references.length ? { code: 'unavailable' } : error;
     const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) {
       throw new HttpsError("failed-precondition", "This model is available with BYOK only.");
     }
     const prompt = String(request.data?.prompt ?? "").trim();
     if (!prompt || prompt.length > 50_000) throw new HttpsError("invalid-argument", "A valid prompt is required.");
-    const idempotencyKey = validateIdempotencyKey(request.data?.idempotencyKey);
+    const originalKey = validateIdempotencyKey(request.data?.idempotencyKey);
+    const idempotencyKey = references.length ? createHash("sha256").update(JSON.stringify([originalKey, prompt, references])).digest("hex") : originalKey;
     const batchReservationId = typeof request.data?.batchReservationId === "string"
       ? request.data.batchReservationId
       : null;
@@ -603,13 +632,13 @@ export const generateWithCredits = onCall(
     }
     const aspectRatio = String(request.data?.aspectRatio ?? "1:1");
     const cached = await readPaidDelivery(uid, idempotencyKey).catch((error) => {
-      logger.error("Paid delivery lookup failed", { uidHash: createHash("sha256").update(uid).digest("hex").slice(0, 12), error });
+      logger.error("Paid delivery lookup failed", { uidHash: createHash("sha256").update(uid).digest("hex").slice(0, 12), error: deliveryLogError(error) });
       throw new HttpsError("unavailable", "PixTaffy could not safely check this request. Try again with the same request id.");
     });
     if (cached) {
       if (cached.modelId !== modelId || (supportsGeminiTransparentBackground(modelId) && (normalizeGeminiImageSize(cached.payload.imageSize) !== imageSize || (cached.payload.background || "auto") !== background))) throw new HttpsError("already-exists", "This request id belongs to a different model.");
       await settleDeliveryWithRetry(cached).catch((error) => {
-        logger.error("Cached paid delivery settlement is still pending", { providerRequestId: cached.providerRequestId, error });
+        logger.error("Cached paid delivery settlement is still pending", { providerRequestId: cached.providerRequestId, error: deliveryLogError(error) });
       });
       return cached.payload;
     }
@@ -637,6 +666,7 @@ export const generateWithCredits = onCall(
         });
 
     let spendCapacityHeld = false;
+    let billedReferenceCost: number | undefined;
     try {
       await reserveSpendCapacity("openrouter", pricing.costCeilingUsd);
       spendCapacityHeld = true;
@@ -644,18 +674,29 @@ export const generateWithCredits = onCall(
         apiKey: OPENROUTER_API_KEY.value(),
         modelSlug: pricing.openRouterModelId,
         prompt,
+        ...(references.length ? { inputReferences: references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`) } : {}),
         aspectRatio,
         background: supportsOpenAIBackground(modelId) ? background : "auto",
         imageSize,
         user: createHash("sha256").update(`pixtaffy:${uid}`).digest("hex"),
         title: "PixTaffy",
       });
-      const actualCostUsd = generated.actualCostUsd;
+      // Unknown chat cost still consumes provider capacity, including unusable outputs.
+      const actualCostUsd = generated.actualCostUsd ?? pricing.costCeilingUsd;
+      if (references.length) billedReferenceCost = actualCostUsd;
+      if (generated.outputError) {
+        // A billed but unusable response refunds credits without freeing provider spend.
+        await recordSpend("openrouter", actualCostUsd, modelId, pricing.costCeilingUsd)
+          .then(() => { spendCapacityHeld = false; })
+          // Keep the hold on settlement failure; never free billed provider capacity.
+          .catch(() => { spendCapacityHeld = false; });
+        throw new HttpsError("internal", "Image provider returned an unusable image. Please try again.");
+      }
       const payload = {
         imageSize, background,
-        imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,
-        base64Data: generated.base64Data,
-        mimeType: generated.mimeType,
+        ...(references.length
+          ? await storeReferenceGeneration(uid, generated.base64Data, generated.mimeType)
+          : { imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`, base64Data: generated.base64Data, mimeType: generated.mimeType }),
         modelId,
         milliCreditsCharged: pricing.milliCredits,
         balanceMilliCredits: reservation.balanceMilliCredits,
@@ -686,7 +727,7 @@ export const generateWithCredits = onCall(
         .catch((error) => {
           // Leave the reserved capacity in place when accounting is briefly
           // unavailable. This fails closed and avoids overspending the cap.
-          logger.error("OpenRouter spend settlement deferred", { providerRequestId: generated.providerRequestId, error });
+          logger.error("OpenRouter spend settlement deferred", { providerRequestId: generated.providerRequestId, error: deliveryLogError(error) });
         });
       if (actualCostUsd > pricing.costCeilingUsd) {
         await disabledModelRef(modelId).set({
@@ -697,20 +738,28 @@ export const generateWithCredits = onCall(
           disabledAt: Date.now(),
           reason: "actual_cost_exceeded_ceiling",
         }).catch((error) => {
-          logger.error("Unable to disable an over-ceiling paid model", { modelId, actualCostUsd, error });
+          logger.error("Unable to disable an over-ceiling paid model", { modelId, actualCostUsd, error: deliveryLogError(error) });
         });
       }
       await settleDeliveryWithRetry(delivery).catch((error) => {
         // The credit is already reserved and the generated result is safely
         // cached. Return it now; a retry with the same request id settles the
         // same reservation without calling the provider again.
-        logger.error("Paid delivery settlement deferred", { providerRequestId: generated.providerRequestId, error });
+        logger.error("Paid delivery settlement deferred", { providerRequestId: generated.providerRequestId, error: deliveryLogError(error) });
       });
       return payload;
     } catch (error) {
+      // A valid provider result remains billed even when output storage fails.
+      if (spendCapacityHeld && billedReferenceCost !== undefined) {
+        await recordSpend("openrouter", billedReferenceCost, modelId, pricing.costCeilingUsd).catch(() => undefined);
+        spendCapacityHeld = false;
+      }
+      if (references.length && !(error instanceof HttpsError)) {
+        error = new HttpsError("internal", "The generated image could not be delivered. Your credits have been refunded.");
+      }
       if (spendCapacityHeld) {
         await releaseSpendCapacity("openrouter", pricing.costCeilingUsd).catch((releaseError) => {
-          logger.error("Unable to release OpenRouter spend capacity", { modelId, releaseError });
+          logger.error("Unable to release OpenRouter spend capacity", { modelId, releaseError: deliveryLogError(releaseError) });
         });
       }
       if (batchItem && batchReservationId) {

@@ -1,3 +1,5 @@
+import { BrandLockControl, type BrandLockControlProps } from './BrandLockControl';
+import { isBrandLockModel, normalizeBrandLock } from '../services/brandLockService';
 import { GEMINI_IMAGE_SIZES, normalizeGeminiImageSize, supportsGeminiTransparentBackground } from '../utils/geminiImageCapabilities';
 import { FOCUS_RING } from '../utils/focusRing';
 import { handleMenuKeyboard } from './utils/menuKeyboard';
@@ -90,6 +92,7 @@ const presetToolbarDiffersFromSnapshot = (
   current: ToolbarPresetSnapshot
 ): boolean => {
   return (
+    JSON.stringify(normalizeBrandLock(preset.brandLock)) !== JSON.stringify(normalizeBrandLock(current.brandLock)) ||
     (preset.graphicTypeId || undefined) !== (current.graphicTypeId || undefined) ||
     (preset.visualStyleId || undefined) !== (current.visualStyleId || undefined) ||
     (preset.colorSchemeId || undefined) !== (current.colorSchemeId || undefined) ||
@@ -220,6 +223,7 @@ const DropdownButton = ({ icon: Icon, label, isActive, onClick, subLabel, colors
 };
 
 interface ControlPanelProps {
+  brandLockControl?: BrandLockControlProps;
   config: GenerationConfig;
   setConfig: React.Dispatch<React.SetStateAction<GenerationConfig>>;
   onGenerate: (count: number) => void;
@@ -693,6 +697,7 @@ const formatColorValue = (hexColor: string, format: Exclude<ColorValueFormat, 'U
 };
 
 export const ControlPanel: React.FC<ControlPanelProps> = ({
+  brandLockControl,
   config,
   setConfig,
   onGenerate,
@@ -944,6 +949,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
 
   const currentToolbarPresetSnapshot = useMemo<ToolbarPresetSnapshot>(
     () => ({
+      brandLock: brandLockControl?.settings,
       graphicTypeId: config.graphicTypeId || undefined,
       visualStyleId: config.visualStyleId || undefined,
       colorSchemeId: config.colorSchemeId || undefined,
@@ -955,6 +961,7 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
       openaiImageBackground: openaiBackground,
     }),
     [
+      brandLockControl?.settings,
       config.graphicTypeId,
       config.visualStyleId,
       config.colorSchemeId,
@@ -2254,6 +2261,8 @@ export const ControlPanel: React.FC<ControlPanelProps> = ({
                 </ToolbarPanel>
               )}
             </div>
+
+            {brandLockControl && isBrandLockModel(selectedModel) && <BrandLockControl {...brandLockControl} />}
 
             {/* Aspect Ratio */}
             <div className="relative min-w-0 lg:shrink">

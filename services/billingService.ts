@@ -142,6 +142,7 @@ export const billingService = {
   },
 
   generateWithCredits: async (input: {
+    references?: { base64Data: string; mimeType: string }[];
     modelId: string;
     prompt: string;
     aspectRatio: string;
@@ -151,6 +152,7 @@ export const billingService = {
     batchReservationId?: string | null;
   }): Promise<GeneratedImage & { milliCreditsCharged: number; balanceMilliCredits: number }> => {
     input = { ...input, modelId: normalizeLegacyModelId(input.modelId) };
+    if (input.references !== undefined) (await import('./brandLockService')).assertBrandInputBudget(input.references, input);
     const call = httpsCallable<typeof input, GeneratedImage & { milliCreditsCharged: number; balanceMilliCredits: number }>(
       functions,
       'generateWithCredits',
@@ -295,3 +297,16 @@ export const billingService = {
     window.location.assign(response.data.url);
   },
 };
+
+export function getCreativeActionMillicredits(kind: string, params: { layerCount?: number; imageSize: string }) {
+  if (!params || !['split_layers', 'edit_object', 'cutout', 'upscale', 'translate'].includes(kind)
+    || !(kind === 'upscale' ? ['2K', '4K'] : ['1K', '2K']).includes(params.imageSize)
+    || (kind === 'split_layers' && (!Number.isInteger(params.layerCount) || params.layerCount! < 3 || params.layerCount! > 6))) throw new Error('Invalid creative action settings.');
+  const count = kind === 'split_layers' ? params.layerCount! : 1;
+  return count * getSiteFundedMillicredits('gemini-nano-banana-3', params.imageSize)!;
+}
+
+export function getTranslateBatchTotal(items: number, languages: number, unit: number): number {
+  if (![items, languages].every(value => Number.isSafeInteger(value) && value >= 0) || !Number.isFinite(unit) || unit < 0) throw new Error('Invalid translation estimate.');
+  return items * languages * unit;
+}

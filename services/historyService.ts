@@ -1,3 +1,4 @@
+import { normalizeLayerSet } from './layerService';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 import { db } from "./firebase";
 import { 
@@ -97,6 +98,13 @@ const normalizeVersion = (
     svgCode: version.svgCode,
     refinementPrompt: version.refinementPrompt,
     parentVersionId: version.parentVersionId,
+    hasAlpha: version.hasAlpha === true,
+    editMetadata: version.editMetadata ? { action: String(version.editMetadata.action).slice(0, 40),
+      ...(version.editMetadata.target ? { target: String(version.editMetadata.target).slice(0, 300) } : {}),
+      ...(version.editMetadata.hex ? { hex: String(version.editMetadata.hex).slice(0, 7) } : {}),
+      ...(version.editMetadata.language ? { language: String(version.editMetadata.language).slice(0, 20) } : {}),
+      ...(version.editMetadata.font ? { font: String(version.editMetadata.font).slice(0, 100) } : {}) } : undefined,
+    layers: normalizeLayerSet(version.layers),
     modelId: version.modelId ? normalizeLegacyModelId(version.modelId) : undefined,
   };
 };
@@ -528,6 +536,19 @@ const fetchAllRemoteHistoryPages = async (userId: string): Promise<Generation[]>
   return mergeGenerationCollections(batches, undefined);
 };
 
+// Server-delivered objects have independent IDs. Delete only validated owner paths.
+export async function deleteStoredVersionImages(userId: string, versions: Partial<GenerationVersion>[] = []) {
+  const { ref: storageRef, deleteObject } = await import('firebase/storage');
+  const { storage } = await import('./firebase');
+  const { isOwnedStoredGeneration } = await import('./referenceDelivery');
+  await Promise.all(versions.map(async version => {
+    const image = { imageUrl: version.imageUrl, storagePath: version.imageStoragePath, mimeType: version.mimeType };
+    if (!isOwnedStoredGeneration(image, userId)) return;
+    try { await deleteObject(storageRef(storage, image.storagePath)); }
+    catch { console.warn('[History] Stored image deletion could not complete.'); }
+  }));
+}
+
 export const createVersionFromImage = async (
   image: GeneratedImage & { svgCode?: string },
   versionNumber: number,
@@ -540,6 +561,12 @@ export const createVersionFromImage = async (
   const isSvg = image.mimeType === 'image/svg+xml';
   const id = `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
+  if (image.storagePath && image.imageUrl) {
+    return { id, number: versionNumber, label: toMarkLabel(versionNumber), timestamp: Date.now(), type,
+      imageData: '', imageUrl: image.imageUrl, imageStoragePath: image.storagePath, mimeType: image.mimeType, hasAlpha: image.hasAlpha === true,
+      aspectRatio, refinementPrompt, parentVersionId, modelId };
+  }
+
   if (isSvg) {
     return {
       id,
@@ -547,7 +574,7 @@ export const createVersionFromImage = async (
       label: toMarkLabel(versionNumber),
       timestamp: Date.now(),
       type,
-      imageData: image.base64Data,
+      imageData: image.base64Data || '',
       imageUrl: image.imageUrl,
       mimeType: image.mimeType,
       aspectRatio,
@@ -558,7 +585,7 @@ export const createVersionFromImage = async (
     };
   }
 
-  const converted = await convertToWebP(image.base64Data, image.mimeType);
+  const converted = await convertToWebP(image.base64Data || '', image.mimeType);
   return {
     id,
     number: versionNumber,
@@ -1005,6 +1032,7 @@ export const historyService = {
         const deletePromises = itemsToDelete.map(async (d) => {
           const evictedId = d.data().id || d.id;
           await deleteDoc(doc(db, "users", userId, "history", d.id));
+          await deleteStoredVersionImages(userId, d.data().versions);
           await deleteGenerationImages(userId, evictedId);
           void removeCachedGeneration(evictedId);
         });
@@ -1080,6 +1108,7 @@ export const historyService = {
       }
       if (target) {
         await deleteDoc(doc(db, "users", userId, "history", target.id));
+        await deleteStoredVersionImages(userId, target.data().versions);
         await deleteGenerationImages(userId, generationId);
       }
       void removeCachedGeneration(generationId);

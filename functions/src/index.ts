@@ -40,3 +40,5 @@ export { submitFeedback } from "./feedback";
 export { listUserKeyProfiles, getUserApiKeyStatus, setUserApiKey, deleteUserApiKey, clearUserApiKeys, generateWithUserKey } from './userApiKeys';
 
 export { getKeyStorageMode } from './featureFlags';
+
+export { creativeActionWithCredits, creativeActionWithUserKey } from './creativeActions';

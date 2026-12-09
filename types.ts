@@ -23,6 +23,7 @@ export interface BrandColor extends BaseResource {
 export type StyleFormat = 'raster' | 'vector';
 
 export interface VisualStyle extends BaseResource {
+  fonts?: string[];
   description: string;
   supportedFormats?: StyleFormat[];
 }
@@ -38,7 +39,7 @@ export interface AspectRatioOption extends BaseResource {
 export type ResourceDefinition = Pick<BaseResource, 'id' | 'name' | 'icon'> &
   Partial<Pick<BaseResource, 'scope'>>;
 export type BrandColorDefinition = ResourceDefinition & Pick<BrandColor, 'colors'>;
-export type VisualStyleDefinition = ResourceDefinition & Pick<VisualStyle, 'description' | 'supportedFormats'>;
+export type VisualStyleDefinition = ResourceDefinition & Pick<VisualStyle, 'description' | 'supportedFormats' | 'fonts'>;
 export type GraphicTypeDefinition = ResourceDefinition;
 export type AspectRatioDefinition = Pick<AspectRatioOption, 'label' | 'value' | 'icon'> &
   Partial<Pick<AspectRatioOption, 'id' | 'name' | 'scope'>>;
@@ -63,7 +64,11 @@ export interface GenerationConfig {
 
 export interface GeneratedImage {
   imageUrl: string;
-  base64Data: string;
+  base64Data?: string;
+  storagePath?: string;
+  width?: number;
+  height?: number;
+  hasAlpha?: boolean;
   mimeType: string;
   modelId?: string;
   timestamp?: number;
@@ -88,9 +93,12 @@ export interface GenerationHistoryItem extends GeneratedImage {
   modelId?: string;
 }
 
-export type VersionType = 'generation' | 'refinement';
+export type VersionType = 'generation' | 'refinement' | 'layers';
 
 export interface GenerationVersion {
+  hasAlpha?: boolean;
+  editMetadata?: { action: string; target?: string; hex?: string; font?: string; language?: string };
+  layers?: GenerationLayerSet;
   id: string;
   number: number;
   label: string;
@@ -287,6 +295,7 @@ export interface Folder {
 }
 
 export interface BrandGuidelinesAnalysis {
+  fonts?: string[];
   brandColors: Omit<BrandColor, 'id' | 'authorId' | 'authorName' | 'scope' | 'votes' | 'voters' | 'createdAt'>[];
   visualStyles: Omit<VisualStyle, 'id' | 'authorId' | 'authorName' | 'scope' | 'votes' | 'voters' | 'createdAt'>[];
   graphicTypes: Omit<GraphicType, 'id' | 'authorId' | 'authorName' | 'scope' | 'votes' | 'voters' | 'createdAt'>[];
@@ -425,7 +434,26 @@ export interface WhatsNewEntry {
  * fields are treated as "leave the current value alone" when applied, so
  * a user can save partial presets (e.g. just a style + palette pair).
  */
+export interface BrandLockReferenceRef {
+  id: string;
+  source: 'generation' | 'upload' | 'folder' | 'deck';
+  generationId?: string;
+  versionId?: string;
+  folderId?: string;
+}
+export interface BrandLockSettings {
+  enabled: boolean;
+  includePalette: boolean;
+  includeFonts: boolean;
+  referenceIds: BrandLockReferenceRef[];
+}
+export interface BrandLockPayload {
+  block: string;
+  references: { base64Data: string; mimeType: string }[];
+}
+
 export interface ToolbarPreset {
+  brandLock?: BrandLockSettings;
   id: string;
   name: string;
   createdAt: number;
@@ -505,3 +533,25 @@ export interface Team {
 
 // Deprecated: CatalogItem is no longer needed as resources are self-contained
 // export interface CatalogItem { ... }
+
+export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale' | 'translate';
+export type CreativeActionRoute = 'credits' | 'key';
+export interface CreativeActionRequest {
+  kind: CreativeActionKind; route: CreativeActionRoute; idempotencyKey: string; generationId: string; versionId: string;
+  source: { base64Data: string; mimeType: string };
+  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; constraints?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string; language?: string; glossary?: string[] };
+  references?: { base64Data: string; mimeType: string }[];
+}
+export interface CreativeActionOutput {
+  index: number; imageUrl: string; storagePath: string; width: number; height: number; mimeType: 'image/png'; hasAlpha?: boolean;
+}
+export interface CreativeActionResult {
+  kind: CreativeActionKind; modelId: 'gemini-nano-banana-3'; outputs: CreativeActionOutput[];
+  milliCreditsCharged?: number; balanceMilliCredits?: number; providerImageCount: number;
+}
+export interface GenerationLayer extends CreativeActionOutput {
+  id: string; name: string; order: number; visible: boolean; role: 'background' | 'foreground';
+}
+export interface GenerationLayerSet {
+  layers: GenerationLayer[]; sourceWidth: number; sourceHeight: number; createdAt: number;
+}

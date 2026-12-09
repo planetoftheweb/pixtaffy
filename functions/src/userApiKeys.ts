@@ -1,3 +1,5 @@
+import { storeReferenceGeneration } from './generationStorage';
+import { assertInputPayloadBudget, validateGenerationReferences } from './paidAi';
 import { NANO_BANANA_3_MODEL, normalizeGeminiImageSize, supportsGeminiImageSize, generateNanoBanana3Image } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { enforceRateLimit } from './rateLimit';
@@ -81,14 +83,14 @@ function slotOf(value: unknown): string {
 export function requireAppCheck(enforce: boolean, app: unknown): void {
   if (enforce && app === undefined) throw new HttpsError('failed-precondition', 'App Check required.');
 }
-async function guard(request: CallableRequest, bucket?: 'userkey-manage' | 'userkey-generate'): Promise<void> {
+export async function guard(request: CallableRequest, bucket?: 'userkey-manage' | 'userkey-generate'): Promise<void> {
   const uid = authenticated(request);
   requireAppCheck(await namedFlagEnabled('enforceAppCheckUserKeys', request.auth), request.app);
   if (bucket && await namedFlagEnabled('rateLimitUserKeys', request.auth)) {
     await enforceRateLimit(uid, bucket, bucket === 'userkey-generate' ? { perHour: 20, perDay: 100 } : { perMinute: 30, perDay: 300 });
   }
 }
-async function enabled(request: CallableRequest, bucket: 'userkey-manage' | 'userkey-generate' = 'userkey-manage', guarded = false): Promise<string> {
+export async function enabled(request: CallableRequest, bucket: 'userkey-manage' | 'userkey-generate' = 'userkey-manage', guarded = false): Promise<string> {
   const uid = authenticated(request);
   if (!guarded) await guard(request, bucket);
   if (!await userKeysMode(request.auth)) throw new HttpsError('failed-precondition', 'server-side keys are not enabled for this account');
@@ -210,6 +212,9 @@ export const generateWithUserKey = onCall(options, async request => {
   if (model === `openrouter:google/${NANO_BANANA_3_MODEL}` && action !== 'models' && (background === 'opaque' || background === 'transparent')) {
     throw new HttpsError('failed-precondition', 'Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   }
+  const optIn = request.data?.references !== undefined;
+  const references = validateGenerationReferences(request.data?.references, model, image ? 1 : 0);
+  if (optIn) assertInputPayloadBudget(request.data, [...(image ? [image] : []), ...references]);
   const key = await resolveUserApiKey(uid, model);
   if (!key) throw new HttpsError('failed-precondition', 'Configure a provider key in Settings.');
   try {
@@ -235,7 +240,8 @@ export const generateWithUserKey = onCall(options, async request => {
         const body = await response.json() as any;
         return (body.data || []).map((m: any) => ({ slug: m.id, name: m.name }));
       }
-      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, aspectRatio: config.aspectRatio, ...(model === `openrouter:google/${NANO_BANANA_3_MODEL}` ? { imageSize, background } : {}), title: 'PixTaffy' });
+      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, ...(optIn && (image || references.length) ? { inputReferences: [...(image ? [`data:${image.mimeType};base64,${image.base64Data}`] : []), ...references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`)] } : {}), aspectRatio: config.aspectRatio, ...(model === `openrouter:google/${NANO_BANANA_3_MODEL}` ? { imageSize, background } : {}), title: 'PixTaffy' });
+      if (result.outputError) throw new Error('Image provider returned an unusable image.');
       base64Data = result.base64Data; mimeType = result.mimeType;
     } else if (model.startsWith('openai')) {
       const apiModel = ({ 'openai-2.6': 'gpt-image-2.6-sunburst', 'openai-2.6-flare': 'gpt-image-2.6-flare', 'openai-2.5': 'gpt-image-2.5-sunburst', 'openai-flare': 'gpt-image-2.5-flare', 'openai-mini': 'gpt-image-1-mini' } as Record<string, string>)[model] || 'gpt-image-1.5';
@@ -262,9 +268,12 @@ export const generateWithUserKey = onCall(options, async request => {
       const isSvg = model === 'gemini-svg';
       const parts: any[] = [{ text: isSvg ? `${fullPrompt}\n${svg || ''}\nReturn only a complete SVG document, without scripts or external resources.` : fullPrompt }];
       if (image?.base64Data) parts.push({ inlineData: { data: image.base64Data, mimeType: image.mimeType } });
+      for (const reference of references) parts.push({ inlineData: { data: reference.base64Data, mimeType: reference.mimeType } });
       const ai = new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion: 'v1beta' } });
       const nb3Result = model === 'gemini-nano-banana-3'
-        ? await generateNanoBanana3Image(ai, { parts, aspectRatio: config.aspectRatio || '1:1', imageSize, background }) : undefined;
+        ? optIn && background === 'auto'
+          ? { modelId: NANO_BANANA_3_MODEL, response: await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts }], config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: config.aspectRatio || '1:1', imageSize } } }) }
+          : await generateNanoBanana3Image(ai, { parts, aspectRatio: config.aspectRatio || '1:1', imageSize, background }) : undefined;
       if (nb3Result) actualModelId = nb3Result.modelId;
       const response = nb3Result
         ? nb3Result.response
@@ -278,6 +287,9 @@ export const generateWithUserKey = onCall(options, async request => {
       base64Data = result?.data; mimeType = result?.mimeType || mimeType;
     }
     if (!base64Data) throw new Error('Missing image');
+    if (optIn && [NANO_BANANA_3_MODEL, `openrouter:google/${NANO_BANANA_3_MODEL}`].includes(model)) {
+      return { ...await storeReferenceGeneration(uid, base64Data, mimeType), modelId: actualModelId };
+    }
     return { base64Data, mimeType, ...(model === 'gemini-nano-banana-3' ? { modelId: actualModelId } : {}) };
   } catch (error) {
     const safeError = error instanceof UserKeyProviderError ? error
