@@ -17,7 +17,8 @@ function load(path, deps = {}, globals = {}, extra = '') {
       require: name => { if (name in deps) return deps[name]; throw new Error(`Missing mock ${name}`); } });
   return exports;
 }
-const layers = load('services/layerService.ts');
+const ratios = load('services/aspectRatioService.ts', { '../utils/geminiImageCapabilities': load('functions/src/geminiImageCapabilities.ts'), '../utils/legacyModelNormalizer': load('functions/src/legacyModelNormalizer.ts'), '../constants': { ASPECT_RATIOS: [] } });
+const layers = load('services/layerService.ts', { './aspectRatioService': ratios });
 const sample = (i, extra = {}) => ({ id: `layer-${i}`, name: i ? `Subject ${i}` : 'Background', index: i, order: i, visible: true, role: i ? 'foreground' : 'background',
   imageUrl: `https://synthetic.invalid/${i}.png`, storagePath: `users/synthetic/history/generation/layer-${i}.png`, width: 4, height: 3, mimeType: 'image/png', ...extra });
 const layerSet = () => ({ layers: [0, 1, 2, 3].map(i => sample(i)), sourceWidth: 16, sourceHeight: 9, createdAt: 1 });

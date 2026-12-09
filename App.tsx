@@ -2933,13 +2933,18 @@ const App: React.FC = () => {
     if (typeof result.balanceMilliCredits === 'number') setBillingState(current => current ? { ...current, balanceMilliCredits: result.balanceMilliCredits!, balanceCredits: result.balanceMilliCredits! / 1000 } : current);
     const next = applyEditResult(source, versionId, result.outputs[0], metadata);
     const selected = next.versions[next.currentVersionIndex];
-    const response = await fetch(selected.imageUrl);
-    if (!response.ok) throw new Error('The result could not be downloaded.');
-    await cacheImageBlob(generationId, selected.id, await response.blob());
     layerUndoRef.current = { generationId, versionId: selected.id };
     historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g); setHistory(historyRef.current);
     if (currentGenerationRef.current?.id === generationId) { currentGenerationRef.current = next; setCurrentGeneration(next); }
     await historyService.updateGeneration(user, next);
+    // The server already stored and billed this result. Keep its URL even if
+    // Storage is blocked locally. No client upload is needed for this version.
+    try {
+      const response = await fetch(selected.imageUrl);
+      if (response.ok) await cacheImageBlob(generationId, selected.id, await response.blob());
+    } catch {
+      console.warn('[App] Result saved; local image cache could not be seeded.');
+    }
   };
 
   const handleToggleStarred = useCallback(

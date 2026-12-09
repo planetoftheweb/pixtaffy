@@ -24,7 +24,8 @@ const billing = load('services/billingService.ts', {
   '../utils/geminiImageCapabilities': capabilities, '../utils/legacyModelNormalizer': normalizer, './assistRequestKey': {}, './aiAssistGuard': {}, 'firebase/firestore': {}, 'firebase/functions': {}, './firebase': {},
 });
 const prompts = load('services/editActionService.ts');
-const layers = load('services/layerService.ts');
+const ratios = load('services/aspectRatioService.ts', { '../utils/geminiImageCapabilities': capabilities, '../utils/legacyModelNormalizer': normalizer, '../constants': { ASPECT_RATIOS: [] } });
+const layers = load('services/layerService.ts', { './aspectRatioService': ratios });
 test('every creative action and size uses the existing client/server price tiers and exact BYOK estimates', () => {
   for (const kind of ['edit_object', 'cutout', 'upscale']) for (const imageSize of kind === 'upscale' ? ['2K', '4K'] : ['1K', '2K']) {
     assert.equal(billing.getCreativeActionMillicredits(kind, { imageSize }), pricing.creativePrice(kind, { imageSize }).milliCredits);
@@ -46,6 +47,77 @@ test('edit, cutout and upscale append independent NB3 versions from GPT source, 
     assert.deepEqual(plain(layers.undoEditVersion(result, 'new-version')), generation);
   }
 });
+test('creative versions pass canonical source and target ratios to the real Whole image refine pipeline', async () => {
+  const app = read('App.tsx');
+  const code = app.slice(app.indexOf('  const runRefineOn ='), app.indexOf('  const handleRefine ='));
+  for (const scenario of [
+    { action: 'edit', sourceRatio: '4:3', width: 2048, height: 1536, expected: '4:3' },
+    { action: 'remove', sourceRatio: '16:9', width: 2048, height: 1152, expected: '16:9' },
+    { action: 'cutout', sourceRatio: '4:3', width: 1024, height: 1024, expected: '1:1' },
+    { action: 'cutout', sourceRatio: '4:3', width: 2048, height: 1536, expected: '4:3' },
+    { action: 'upscale', sourceRatio: '4:3', width: 4096, height: 3072, expected: '4:3' },
+    { action: 'upscale', sourceRatio: '21:9', width: 4096, height: 1755, expected: '21:9' },
+    { action: 'edit', sourceRatio: '16:9', width: 1536, height: 864, expected: '16:9' },
+    { action: 'edit', sourceRatio: '16:9', width: 2048, height: 1153, expected: '16:9' },
+    { action: 'edit', sourceRatio: undefined, width: 2048, height: 1536, expected: '4:3' },
+    { action: 'edit', sourceRatio: '2048:1536', width: 2048, height: 1536, expected: '4:3' },
+  ]) {
+    const original = { ...generation, config: { aspectRatio: scenario.sourceRatio || '4:3' }, versions: [{ ...source, aspectRatio: scenario.sourceRatio }] };
+    const next = layers.applyEditResult(original, source.id, { ...output, ...scenario }, { action: scenario.action }, 'result');
+    const version = next.versions[1];
+    assert.equal(version.aspectRatio, scenario.expected);
+    assert.equal(original.versions.length, 1);
+    const requests = [], exports = {};
+    const config = { aspectRatio: '1:1' };
+    vm.runInNewContext(ts.transpileModule(code + '\nexports.refine = runRefineOn;', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+      exports, user: { preferences: {} }, getActiveApiKey: () => ({}), folders: [], INBOX_FOLDER_ID: 'inbox',
+      mergeFolderInstructionsWithSystemPrompt: () => '', selectedModel: 'gemini-nano-banana-3', aspectRatios: [], config,
+      ...ratios, setConfig: () => {}, context: {}, geminiImageOptions: {},
+      refineGraphic: async (...args) => { requests.push(args); return {}; },
+      addRefinementVersion: async g => g, applyGenerationSnapshot: () => {},
+      historyService: { updateGeneration: async () => {}, getHistory: async () => [] }, replaceHistorySnapshots: () => {},
+    });
+    await exports.refine(next, version, 'Keep the composition and improve the lighting');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0][2].aspectRatio, scenario.expected);
+    assert.equal(requests[0][7], scenario.expected);
+    assert.equal(requests[0][0].imageUrl, output.imageUrl);
+  }
+});
+
+test('billed result persists, selects, retains recovery URLs and supports undo when Storage or cache is blocked', async () => {
+  const app = read('App.tsx');
+  const code = app.slice(app.indexOf('  const handleCreativeResult:'), app.indexOf('  const handleToggleStarred'));
+  for (const failure of ['network', 'http', 'blob', 'cache', 'none']) {
+    const events = [], exports = {};
+    const original = { ...generation, config: { aspectRatio: '4:3' } };
+    const currentGenerationRef = { current: original }, historyRef = { current: [original] }, layerUndoRef = { current: null };
+    let balance = { balanceMilliCredits: 10000, balanceCredits: 10 }, persisted;
+    vm.runInNewContext(ts.transpileModule(code + '\nexports.deliver = handleCreativeResult;', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+      exports, console: { warn: () => {} }, currentGenerationRef, historyRef, layerUndoRef, applyEditResult: layers.applyEditResult, user: null,
+      setBillingState: update => { balance = update(balance); }, setHistory: () => {}, setCurrentGeneration: () => {},
+      historyService: { updateGeneration: async (_, next) => { events.push('persist'); persisted = plain(next); } },
+      fetch: async url => {
+        events.push('fetch'); assert.equal(url, output.imageUrl);
+        if (failure === 'network') throw new TypeError('Blocked synthetic Storage');
+        return { ok: failure !== 'http', blob: async () => { if (failure === 'blob') throw Error('Blocked body'); return new Blob(['synthetic']); } };
+      },
+      cacheImageBlob: async (g, v) => { events.push('cache'); assert.equal(g, original.id); assert.equal(v, persisted.versions[1].id); if (failure === 'cache') throw Error('Cache unavailable'); },
+    });
+    await exports.deliver(original.id, source.id, { outputs: [output], balanceMilliCredits: 8000 }, { action: 'cutout' });
+    assert.equal(balance.balanceMilliCredits, 8000); assert.equal(balance.balanceCredits, 8);
+    assert.equal(persisted.versions.length, 2); assert.equal(persisted.currentVersionIndex, 1);
+    assert.deepEqual(persisted.versions[0], source);
+    const saved = persisted.versions[1];
+    assert.equal(saved.imageUrl, output.imageUrl); assert.equal(saved.imageStoragePath, output.storagePath);
+    assert.equal(saved.hasAlpha, true); assert.equal(saved.editMetadata.action, 'cutout');
+    assert.equal(saved.imageData, ''); assert.equal(currentGenerationRef.current.versions[1].id, saved.id);
+    assert.equal(historyRef.current[0].versions[1].id, saved.id); assert.equal(layerUndoRef.current.versionId, saved.id);
+    assert.deepEqual(events.slice(0, 2), ['persist', 'fetch']);
+    assert.deepEqual(plain(layers.undoEditVersion(currentGenerationRef.current, saved.id)), original);
+  }
+});
+
 test('history normalizer actually reloads alpha and sanitized edit metadata', () => {
   const src = read('services/historyService.ts');
   const start = src.indexOf('const normalizeVersion ='); const end = src.indexOf('const normalizeGeneration =', start);

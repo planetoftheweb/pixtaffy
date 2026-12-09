@@ -1,4 +1,5 @@
 import type { GenerationLayer, GenerationLayerSet, Generation, BuildStep } from '../types';
+import { getSafeAspectRatioForModel } from './aspectRatioService';
 
 export const compositeOrder = (layers: GenerationLayer[], soloId?: string | null): GenerationLayer[] =>
   layers.filter(layer => soloId ? layer.id === soloId : layer.visible).sort((a, b) => a.order - b.order);
@@ -67,10 +68,20 @@ export function applyEditResult(generation: Generation, sourceId: string, output
   metadata: NonNullable<import('../types').GenerationVersion['editMetadata']>, id = crypto.randomUUID()): Generation {
   const source = generation.versions.find(v => v.id === sourceId);
   if (!source) throw new Error('The source version is unavailable.');
+  if (!Number.isSafeInteger(output.width) || !Number.isSafeInteger(output.height) || output.width <= 0 || output.height <= 0) {
+    throw new Error('The result dimensions are invalid.');
+  }
+  const sourceRatio = (source.aspectRatio || generation.config?.aspectRatio || '').match(/^(\d+):(\d+)$/);
+  const sourceWidth = Number(sourceRatio?.[1]), sourceHeight = Number(sourceRatio?.[2]);
+  // Keep the intended canvas ratio across size changes and pixel rounding.
+  const keepsCanvas = metadata.action === 'upscale'
+    || Math.abs(output.width - output.height * sourceWidth / sourceHeight) <= 1;
+  const aspectRatio = getSafeAspectRatioForModel('gemini-nano-banana-3',
+    sourceRatio && keepsCanvas ? sourceRatio[0] : `${output.width}:${output.height}`, []);
   const version: import('../types').GenerationVersion = { id, number: Math.max(...generation.versions.map(v => v.number)) + 1,
     label: metadata.action === 'upscale' ? 'Upscaled' : metadata.action === 'cutout' ? 'Cutout' : 'Edit', timestamp: Date.now(), type: 'refinement',
     imageData: '', imageUrl: output.imageUrl, imageStoragePath: output.storagePath, mimeType: output.mimeType,
-    aspectRatio: `${output.width}:${output.height}`, parentVersionId: sourceId, modelId: 'gemini-nano-banana-3',
+    aspectRatio, parentVersionId: sourceId, modelId: 'gemini-nano-banana-3',
     hasAlpha: output.hasAlpha === true, editMetadata: { ...metadata } };
   return { ...generation, versions: [...generation.versions, version], currentVersionIndex: generation.versions.length };
 }
