@@ -93,6 +93,72 @@ test('opaque Interactions 400 falls back to NB3 generateContent on the same save
   assert.equal(mock.calls.length, 2);
 });
 
+test('opaque rejection near 479s bounds fallback SDK options by the remaining total budget', async t => {
+  let now = 12000;
+  t.mock.method(Date, 'now', () => now);
+  const rejection = Object.assign(new Error('Schema rejected'), { status: 400, error: { status: 'INVALID_ARGUMENT' } });
+  const generateContent = t.mock.fn(async (request: any) => {
+    assert.equal(request.config.httpOptions.timeout, 31000);
+    assert.deepEqual(request.config.httpOptions.retryOptions, { attempts: 1 });
+    assert.ok(479000 + request.config.httpOptions.timeout < 540000);
+    return { candidates: [] };
+  });
+  const ai = { interactions: { create: async (_wire: any, options: any) => {
+    assert.equal(options.timeout, 480000);
+    assert.equal(options.maxRetries, 0);
+    now += 479000;
+    throw rejection;
+  } }, models: { generateContent } };
+  await generateNanoBanana3Image(ai, { parts: [{ text: dummyPrompt }], aspectRatio: '1:1', background: 'opaque' });
+  assert.equal(generateContent.mock.callCount(), 1);
+});
+
+for (const elapsed of [510000, 540000, 509500]) {
+  test(`opaque exhausted or insufficient budget at ${elapsed}ms preserves mapped error without another provider fetch`, async t => {
+    const mock = setup(t);
+    let now = 12000;
+    t.mock.method(Date, 'now', () => now);
+    mock.mockFetch(call => {
+      assert.match(call.url, /\/interactions$/);
+      now += elapsed;
+      return failure(400, 'INVALID_ARGUMENT');
+    });
+    await assert.rejects(() => mock.run({ background: 'opaque' }),
+      error => assertSafe(error, mock.logs, 400, 'invalid-argument', 'INVALID_ARGUMENT'));
+    assert.equal(mock.calls.length, 1);
+  });
+}
+
+test('late opaque fallback real SDK propagates remaining timeout to fetch abort and does not retry 503', async t => {
+  const mock = setup(t);
+  let now = 12000;
+  t.mock.method(Date, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  mock.mockFetch(call => {
+    if (call.url.endsWith('/interactions')) {
+      now += 479000;
+      return failure(400, 'INVALID_ARGUMENT');
+    }
+    assert.match(call.url, /\/models\/gemini-nano-banana-3:generateContent$/);
+    return failure(503, 'UNAVAILABLE');
+  });
+  const sdkFetch = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', async (url: any, init: any) => {
+    const request = url instanceof Request ? url : new Request(url, init);
+    if (request.url.includes(':generateContent')) {
+      assert.equal(request.signal.aborted, false);
+      t.mock.timers.tick(30999);
+      assert.equal(request.signal.aborted, false);
+      t.mock.timers.tick(1);
+      assert.equal(request.signal.aborted, true, 'SDK aborts fallback at the remaining 31-second budget');
+    }
+    return sdkFetch(url, init);
+  });
+  await assert.rejects(() => mock.run({ background: 'opaque' }),
+    error => assertSafe(error, mock.logs, 503, 'unavailable', 'UNAVAILABLE'));
+  assert.equal(mock.calls.length, 2, 'No fallback retry on a retryable provider status');
+});
+
 test('opaque double 400 reports invalid-argument instead of the previous generic internal', async t => {
   const mock = setup(t);
   mock.mockFetch(() => failure(400, 'INVALID_ARGUMENT'));

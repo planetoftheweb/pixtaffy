@@ -50,6 +50,9 @@ export async function generateNanoBanana3Image(ai: any, input: {
   parts: any[]; aspectRatio: string; imageSize?: unknown; background?: string; systemPrompt?: string;
 }): Promise<{ response: any; modelId: string }> {
   if (input.background === 'transparent' || input.background === 'opaque') {
+    // Reserve 30 seconds of the 540-second callable for work outside provider requests.
+    const startedAt = Date.now();
+    const totalBudgetMs = 510000;
     try {
       return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
     } catch (error) {
@@ -60,8 +63,11 @@ export async function generateNanoBanana3Image(ai: any, input: {
       // Retry only schema/model rejection, never quota, timeout, local validation or billed output errors.
       if (input.background !== 'opaque' || !(failure?.status === 404
         || (failure?.status === 400 && reason === 'INVALID_ARGUMENT'))) throw error;
+      const remainingMs = Math.floor(totalBudgetMs - (Date.now() - startedAt));
+      if (remainingMs < 1000) throw error;
       const response = await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: input.parts }],
-        config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: nearestGeminiAspectRatio(input.aspectRatio), imageSize: normalizeGeminiImageSize(input.imageSize) },
+        config: { httpOptions: { timeout: Math.min(remainingMs, CREATIVE_HTTP_OPTIONS.timeout), retryOptions: { attempts: 1 } },
+          responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: nearestGeminiAspectRatio(input.aspectRatio), imageSize: normalizeGeminiImageSize(input.imageSize) },
           ...(input.systemPrompt?.trim() ? { systemInstruction: input.systemPrompt.trim() } : {}) } });
       return { response, modelId: NANO_BANANA_3_MODEL };
     }
