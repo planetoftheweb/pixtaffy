@@ -2129,7 +2129,11 @@ ${version.svgCode}
                           className="group/tip absolute top-1 right-1 inline-flex items-center justify-center w-2.5 h-2.5 rounded-full bg-brand-teal shadow ring-2 ring-white dark:ring-[#0d1117]"
                         />
                       )}
-                      {hasMixedModels && thumbModelId && (
+                      {generation.versions.some(item => item.editMetadata?.action === 'translate') ? (
+                        <span className="absolute bottom-1 left-1 right-1 px-1 py-0.5 rounded text-[12px] font-semibold bg-black/80 text-white truncate">
+                          {v.label}
+                        </span>
+                      ) : hasMixedModels && thumbModelId && (
                         <span
                           className="group/tip absolute bottom-1 left-1 right-1 inline-flex items-center justify-center px-1 py-0.5 rounded text-xs font-bold uppercase tracking-wide bg-black/70 text-white shadow truncate"
                         >

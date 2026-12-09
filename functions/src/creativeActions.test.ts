@@ -972,3 +972,35 @@ for (const name of ['TimeoutError', 'Error']) test(`NB3 reference chat ${name} s
   await assert.rejects(generateOpenRouterImageCore({ apiKey: 'synthetic', modelSlug: 'google/gemini-nano-banana-3', prompt: 'synthetic', inputReferences: ['data:image/png;base64,YQ=='] }), error => !String(error).includes('private') && (error as Error).name === name);
   assert.equal(calls, 1);
 });
+
+for (const kind of ['edit_object', 'translate'] as const) {
+  for (const cost of [undefined, null, 'invalid', -1, 0, 0.0674925]) {
+    for (const malformed of [false, true]) test(`${kind} shared reference chat cost ${String(cost)} ${malformed ? 'refund' : 'delivery'} settles spend and preserves replay`, async t => {
+      const state = kind === 'translate' ? await translateSetup('credits') : await editSetup('credits');
+      const usage = { cost, prompt_tokens: 100, completion_tokens: 200, completion_tokens_details: { reasoning_tokens: 50 } };
+      const expected = typeof cost === 'number' && cost >= 0 ? cost : creativeUsageCost({ usage }, 1, '1K', kind);
+      const bytes = (await png()).toString('base64'); let calls = 0;
+      t.mock.method(globalThis, 'fetch', async (url: any) => {
+        assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions'); calls++;
+        return new Response(JSON.stringify({ id: 'synthetic-cost', usage, choices: [{ message: { images: malformed ? [] : [{ image_url: { url: `data:image/png;base64,${bytes}` } }] } }] }));
+      });
+      state.deps.generateCredit = async wire => {
+        const result = await generateOpenRouterImageCore(wire);
+        assert.equal(result.actualCostUsd, typeof cost === 'number' && cost >= 0 ? cost : null);
+        return result;
+      };
+      const settled: number[] = [];
+      state.deps.recordSpendWithRetry = async (_provider, amount) => { settled.push(amount); return true; };
+      if (malformed) await assert.rejects(runCreativeAction(state.req, 'credits', state.deps));
+      else {
+        const result = await runCreativeAction(state.req, 'credits', state.deps);
+        assert.deepEqual(await runCreativeAction(state.req, 'credits', state.deps), result);
+        assert.equal(state.events.filter(event => event === 'commit').length, 2);
+      }
+      assert.ok(settled.length >= 1); assert.ok(settled.every(amount => amount === expected));
+      assert.equal(calls, 1); assert.equal(state.events.includes('unhold'), false);
+      assert.equal(state.events.includes('release'), malformed);
+      assert.equal(state.events.filter(event => event === 'reserve').length, 1);
+    });
+  }
+}

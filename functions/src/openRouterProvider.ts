@@ -22,7 +22,8 @@ export interface OpenRouterImageResult {
   mimeType: string;
   providerRequestId: string | null;
   usage: Record<string, unknown> | null;
-  actualCostUsd: number;
+  /** Null means the provider did not report a valid cost. Funded callers estimate it. */
+  actualCostUsd: number | null;
   /** Billed response was unusable. Callers must settle spend before rejecting it. */
   outputError?: boolean;
 }
@@ -165,7 +166,7 @@ async function generateOpenRouterReferenceImage(input: {
   const usage = json?.usage && typeof json.usage === 'object' ? json.usage : null;
   const result: OpenRouterImageResult = { base64Data: '', mimeType: 'image/png', usage,
     providerRequestId: typeof json?.id === 'string' ? json.id : null,
-    actualCostUsd: typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0 ? usage.cost : 0 };
+    actualCostUsd: typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0 ? usage.cost : null };
   try {
     const images = json?.choices?.[0]?.message?.images;
     if (!Array.isArray(images) || images.length !== 1) throw new Error();

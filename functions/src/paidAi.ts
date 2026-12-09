@@ -513,6 +513,7 @@ export const generateGuestImage = onCall(
         user: createHash("sha256").update(`pixtaffy-guest:${uid}`).digest("hex"),
         title: "PixTaffy Guest Image",
       });
+      const actualCostUsd = generated.actualCostUsd ?? pricing.costCeilingUsd;
       const payload = {
         imageSize, background,
         imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,
@@ -531,19 +532,19 @@ export const generateGuestImage = onCall(
         reservation: { kind: "admin", reservationId: null, itemReservationId: null },
         payload,
         providerRequestId: generated.providerRequestId,
-        actualCostUsd: generated.actualCostUsd,
+        actualCostUsd,
         usage: generated.usage,
       };
       await writePaidDeliveryWithRetry(delivery);
       deliveryStored = true;
-      await recordSpend("openrouter", generated.actualCostUsd, `guest:${modelId}`, pricing.costCeilingUsd)
+      await recordSpend("openrouter", actualCostUsd, `guest:${modelId}`, pricing.costCeilingUsd)
         .then(() => { spendCapacityHeld = false; })
         .catch((error) => logger.error("Guest image spend settlement deferred", { error }));
-      if (generated.actualCostUsd > pricing.costCeilingUsd) {
+      if (actualCostUsd > pricing.costCeilingUsd) {
         await disabledModelRef(modelId).set({
           disabled: true,
           modelId,
-          actualCostUsd: generated.actualCostUsd,
+          actualCostUsd,
           costCeilingUsd: pricing.costCeilingUsd,
           disabledAt: Date.now(),
           reason: "guest_actual_cost_exceeded_ceiling",
@@ -554,7 +555,7 @@ export const generateGuestImage = onCall(
         installId,
         ip,
         providerRequestId: generated.providerRequestId,
-        actualCostUsd: generated.actualCostUsd,
+        actualCostUsd,
         idempotencyKey,
       });
       return payload;
@@ -677,7 +678,8 @@ export const generateWithCredits = onCall(
         user: createHash("sha256").update(`pixtaffy:${uid}`).digest("hex"),
         title: "PixTaffy",
       });
-      const actualCostUsd = generated.actualCostUsd;
+      // Unknown chat cost still consumes provider capacity, including unusable outputs.
+      const actualCostUsd = generated.actualCostUsd ?? pricing.costCeilingUsd;
       if (generated.outputError) {
         // A billed but unusable response refunds credits without freeing provider spend.
         await recordSpend("openrouter", actualCostUsd, modelId, pricing.costCeilingUsd)

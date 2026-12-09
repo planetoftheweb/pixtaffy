@@ -24,6 +24,7 @@ const common = { ...caps, HttpsError, normalizeLegacyModelId, assertInputPayload
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 function funded(core?: typeof generateOpenRouterImageCore) {
   const calls: any[] = [], reservations: any[] = [], keys: string[] = [], events: string[] = [];
+  const costs: number[] = [], deliveries: any[] = [], refunds: any[] = [];
   const text = read('paidAi');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithCredits =')).split(/\nexport /)[0], {
     ...common, baseOptions: {}, OPENROUTER_API_KEY: { value: () => 'synthetic-binding' },
@@ -33,11 +34,11 @@ function funded(core?: typeof generateOpenRouterImageCore) {
     reserveCredits: async (input: unknown) => { reservations.push(input); return { reservationId: 'synthetic', balanceMilliCredits: 10000 }; },
     reserveSpendCapacity: async () => { events.push('hold'); }, releaseSpendCapacity: async () => {},
     generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); if (core) return core(input as any); return { ...image, actualCostUsd: .01, usage: null, providerRequestId: 'synthetic' }; },
-    supportsOpenAIBackground: () => false, writePaidDeliveryWithRetry: async () => { events.push('delivery'); },
-    recordSpend: async () => { events.push('spend'); }, settleDeliveryWithRetry: async () => { events.push('settle'); },
-    releaseReservation: async () => {}, logger: { error() {} },
+    supportsOpenAIBackground: () => false, writePaidDeliveryWithRetry: async (delivery: unknown) => { deliveries.push(delivery); events.push('delivery'); },
+    recordSpend: async (_provider: string, cost: number) => { costs.push(cost); events.push('spend'); }, settleDeliveryWithRetry: async () => { events.push('settle'); },
+    releaseReservation: async (reservation: unknown) => { refunds.push(reservation); }, logger: { error() {} },
   }).generateWithCredits;
-  return { handler, calls, reservations, keys, events };
+  return { handler, calls, reservations, keys, events, costs, deliveries, refunds };
 }
 function byok(core?: typeof generateOpenRouterImageCore) {
   const calls: any[] = [], keys: string[] = [];
@@ -181,3 +182,23 @@ test('funded Brand Lock invalid billed chat settles actual cost and refunds with
   await assert.rejects(credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', idempotencyKey: 'synthetic-invalid-wire', references: [image] } }), /unusable image/);
   assert.deepEqual(credit.events, ['hold', 'spend']);
 });
+
+for (const cost of [undefined, null, 'invalid', -1, 0, 0.090693]) {
+  for (const malformed of [false, true]) test(`funded Brand Lock chat cost ${String(cost)} ${malformed ? 'refund' : 'delivery'} accounts for unknown spend conservatively`, async t => {
+    const credit = funded(generateOpenRouterImageCore);
+    const bytes = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#ffffff' } }).png().toBuffer();
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async (url: any) => {
+      assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions'); calls++;
+      return new Response(JSON.stringify({ id: 'synthetic-cost', usage: { cost }, choices: [{ message: { images: malformed ? [] : [{ image_url: { url: `data:image/png;base64,${bytes.toString('base64')}` } }] } }] }));
+    });
+    const request = { data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', idempotencyKey: 'synthetic-cost', references: [image] } };
+    if (malformed) await assert.rejects(credit.handler(request), /unusable image/);
+    else await credit.handler(request);
+    const expected = typeof cost === 'number' && cost >= 0 ? cost : getPaidModelPrice(caps.NANO_BANANA_3_MODEL)!.costCeilingUsd;
+    assert.deepEqual(credit.costs, [expected]); assert.equal(calls, 1);
+    assert.equal(credit.refunds.length, malformed ? 1 : 0);
+    assert.equal(credit.deliveries.length, malformed ? 0 : 1);
+    if (!malformed) assert.equal(credit.deliveries[0].actualCostUsd, expected);
+  });
+}

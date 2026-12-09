@@ -171,3 +171,9 @@ for (const failure of ['provider', 'timeout', 'multiple-images']) test(`browser 
   await assert.rejects(provider.generateOpenRouterImage('synthetic', { aspectRatio: '1:1' }, 'synthetic', { modelSlug: 'google/gemini-nano-banana-3', brandLock: { block: '', references: [{ mimeType: 'image/png', base64Data: 'YQ==' }] } }), error => !String(error).includes('private'));
   assert.equal(calls, 1);
 });
+
+test('translated history shows language labels in the production version rail alongside the original', () => {
+  const display = read('components/ImageDisplay.tsx');
+  assert.match(display, /generation\.versions\.some\(item => item\.editMetadata\?\.action === 'translate'\)/);
+  assert.match(display, /text-\[12px\] font-semibold bg-black\/80 text-white truncate[\s\S]*?\{v\.label\}/);
+});

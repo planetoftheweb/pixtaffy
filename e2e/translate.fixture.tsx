@@ -8,15 +8,15 @@ import { Tip } from '../components/settings/Tip';
 import { applyEditResult, undoEditVersion } from '../services/layerService';
 import { runTranslateBatch, translateRows, type TranslateRow } from '../services/translateService';
 import type { CreativeActionRoute, Generation } from '../types';
-const canvas = document.createElement('canvas'); canvas.width = 1344; canvas.height = 756;
+const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 1280;
 const context = canvas.getContext('2d')!;
 context.fillStyle = '#163944'; context.fillRect(0, 0, canvas.width, canvas.height);
 context.fillStyle = '#2dd4bf'; context.font = 'bold 90px sans-serif'; context.fillText('MAKE ROOM', 70, 170);
 context.fillStyle = '#e2e8f0'; context.font = '45px sans-serif'; context.fillText('FOR YOUR NEXT IDEA', 74, 245);
-context.fillStyle = '#fbbf24'; context.beginPath(); context.arc(1030, 490, 150, 0, Math.PI * 2); context.fill();
+context.fillStyle = '#fbbf24'; context.beginPath(); context.arc(640, 800, 150, 0, Math.PI * 2); context.fill();
 const source = canvas.toDataURL('image/png');
-const initial = { id: 'synthetic-generation', createdAt: 1, folderId: 'inbox', modelId: 'openai-2.5', config: { prompt: 'Synthetic slide', aspectRatio: '16:9' }, currentVersionIndex: 0,
-  versions: [{ id: 'synthetic-source', number: 1, label: 'Original', timestamp: 1, type: 'generation', imageData: source.split(',')[1], imageUrl: source, mimeType: 'image/png', modelId: 'openai-2.5', aspectRatio: '16:9' }] } as Generation;
+const initial = { id: 'synthetic-generation', createdAt: 1, folderId: 'inbox', modelId: 'openai-2.5', config: { prompt: 'Synthetic slide', aspectRatio: '4:5' }, currentVersionIndex: 0,
+  versions: [{ id: 'synthetic-source', number: 1, label: 'Original', timestamp: 1, type: 'generation', imageData: source.split(',')[1], imageUrl: source, mimeType: 'image/png', modelId: 'openai-2.5', aspectRatio: '4:5' }] } as Generation;
 function Fixture() {
   const guest = new URLSearchParams(location.search).has('guest');
   const slow = new URLSearchParams(location.search).has('slow');
@@ -32,7 +32,7 @@ function Fixture() {
       execute: async row => {
         await new Promise(resolve => setTimeout(resolve, slow ? (row.language === 'es' && row.generationId === items[0].generationId ? 250 : 10000) : 750));
         if (!slow && row.generationId === items[1].generationId && row.language === 'fr') throw Error('Synthetic failure');
-        return { index: 0, imageUrl: source, storagePath: 'synthetic/offline.png', width: 1344, height: 756, mimeType: 'image/png' as const };
+        return { index: 0, imageUrl: source, storagePath: 'synthetic/offline.png', width: 1024, height: 1280, mimeType: 'image/png' as const };
       },
       onResult: async (row, output) => {
         if (row.generationId !== initial.id) return;
