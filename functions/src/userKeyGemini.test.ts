@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { encryptKey, generateWithUserKey, resolveUserApiKey } from './userApiKeys';
-import { nearestGeminiAspectRatio, GEMINI_EXTENDED_ASPECT_RATIOS } from './geminiImageCapabilities';
+import { generateNanoBanana3Image, CREATIVE_HTTP_OPTIONS, nearestGeminiAspectRatio, GEMINI_EXTENDED_ASPECT_RATIOS } from './geminiImageCapabilities';
 
 const dummyKey = 'synthetic-provider-credential';
 const dummyPrompt = 'synthetic confidential illustration';
@@ -125,7 +125,10 @@ test('offline callable replay returns a synthetic 1K PNG after opaque fallback w
 });
 
 for (const [status, reason, code] of [
-  [400, 'INVALID_ARGUMENT', 'invalid-argument'], [400, 'API_KEY_INVALID', 'failed-precondition'],
+  [400, 'INVALID_ARGUMENT', 'invalid-argument'],
+  [400, 'FAILED_PRECONDITION', 'failed-precondition'], [400, 'RESOURCE_EXHAUSTED', 'resource-exhausted'],
+  [400, 'PERMISSION_DENIED', 'permission-denied'], [400, 'NOT_FOUND', 'failed-precondition'],
+  [400, 'DEADLINE_EXCEEDED', 'deadline-exceeded'], [400, 'UNAVAILABLE', 'unavailable'], [400, 'API_KEY_INVALID', 'failed-precondition'],
   [401, 'API_KEY_INVALID', 'failed-precondition'], [403, 'PERMISSION_DENIED', 'permission-denied'],
   [404, 'NOT_FOUND', 'failed-precondition'], [429, 'RESOURCE_EXHAUSTED', 'resource-exhausted'],
   [408, 'DEADLINE_EXCEEDED', 'deadline-exceeded'], [504, 'DEADLINE_EXCEEDED', 'deadline-exceeded'],
@@ -137,6 +140,13 @@ for (const [status, reason, code] of [
     mock.mockFetch(() => failure(status, reason));
     await assert.rejects(mock.run, error => assertSafe(error, mock.logs, status, code, reason === dummyKey ? undefined : reason));
     assert.equal(mock.calls.length, 1, 'Transparent never retries as opaque and Interactions retries are disabled');
+    if (reason === 'FAILED_PRECONDITION') {
+      await assert.rejects(mock.run, (error: any) => {
+        assert.match(error.message, /project billing, location eligibility and model access/);
+        assert.doesNotMatch(error.message, /different image|prompt/);
+        return true;
+      });
+    }
   });
 }
 for (const action of ['models', 'generate']) {
@@ -166,4 +176,48 @@ for (const [model, slot] of [['gemini', 'gemini'], ['gemini-nano-banana-3', 'gem
 }
 test('guest user-key callable rejects unauthenticated before accessing keys or network', async () => {
   await assert.rejects(() => generateWithUserKey.run({ data: {} } as any), { code: 'unauthenticated' });
+});
+
+for (const [status, reason, code] of [
+  [400, 'API_KEY_INVALID', 'failed-precondition'], [400, 'FAILED_PRECONDITION', 'failed-precondition'],
+  [400, 'PERMISSION_DENIED', 'permission-denied'], [400, 'RESOURCE_EXHAUSTED', 'resource-exhausted'],
+  [401, 'API_KEY_INVALID', 'failed-precondition'], [403, 'PERMISSION_DENIED', 'permission-denied'],
+  [429, 'RESOURCE_EXHAUSTED', 'resource-exhausted'], [500, 'UNAVAILABLE', 'unavailable'],
+  [408, 'DEADLINE_EXCEEDED', 'deadline-exceeded'], [504, 'DEADLINE_EXCEEDED', 'deadline-exceeded'],
+] as const) {
+  test(`opaque Gemini ${status} ${reason} surfaces ${code} without a second generation`, async t => {
+    const mock = setup(t);
+    mock.mockFetch(() => failure(status, reason));
+    await assert.rejects(() => mock.run({ background: 'opaque' }), error => assertSafe(error, mock.logs, status, code, reason));
+    assert.equal(mock.calls.length, 1);
+  });
+}
+test('opaque 404 model rejection permits one same-key generateContent fallback', async t => {
+  const mock = setup(t);
+  mock.mockFetch(call => {
+    assert.ok(call.headers.get('x-goog-api-key') === dummyKey, 'Same synthetic key');
+    if (call.url.endsWith('/interactions')) return failure(404, 'NOT_FOUND');
+    assert.match(call.url, /gemini-nano-banana-3:generateContent$/);
+    return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
+  });
+  assert.equal((await mock.run({ background: 'opaque' })).base64Data, image);
+  assert.equal(mock.calls.length, 2);
+});
+test('opaque does not retry local image limits, missing PNG, or a transport timeout', async t => {
+  const parts = [{ text: dummyPrompt }];
+  const generateContent = t.mock.fn(async () => { throw new Error('Unexpected second generation'); });
+  const create = t.mock.fn(async (_wire: any, options: any) => {
+    assert.equal(options.timeout, CREATIVE_HTTP_OPTIONS.timeout);
+    assert.equal(options.maxRetries, 0);
+    return { outputs: [{ type: 'image', data: image, mime_type: 'image/jpeg' }] };
+  });
+  const ai = { interactions: { create }, models: { generateContent } };
+  const run = (inputParts = parts) => generateNanoBanana3Image(ai, { parts: inputParts, aspectRatio: '1:1', background: 'opaque' });
+  await assert.rejects(run(), /Missing PNG/);
+  const timeout = new Error('Request timed out');
+  create.mock.mockImplementation(async () => { throw timeout; });
+  await assert.rejects(run(), error => error === timeout);
+  await assert.rejects(run(Array.from({ length: 15 }, () => ({ inlineData: { data: image, mimeType: 'image/png' } }) as any)), /At most 14/);
+  assert.equal(create.mock.callCount(), 2, 'Local guard never reaches Interactions');
+  assert.equal(generateContent.mock.callCount(), 0);
 });

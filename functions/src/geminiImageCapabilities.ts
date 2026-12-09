@@ -1,3 +1,4 @@
+export const CREATIVE_HTTP_OPTIONS = { apiVersion: 'v1beta', timeout: 480000, headers: { 'Api-Revision': '2026-05-20' } };
 export const NANO_BANANA_3_MODEL = 'gemini-nano-banana-3';
 export const GEMINI_EXTENDED_ASPECT_RATIOS = ['1:1', '1:4', '4:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9', '1:8', '8:1'] as const;
 export const GEMINI_IMAGE_SIZES = ['1K', '2K', '4K'] as const;
@@ -37,7 +38,7 @@ export async function generateTransparentGeminiImage(ai: any, input: {
     input: interactionInputFromParts(input.parts),
     ...(input.systemPrompt?.trim() ? { system_instruction: input.systemPrompt.trim() } : {}),
     response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: nearestGeminiAspectRatio(input.aspectRatio), image_size: normalizeGeminiImageSize(input.imageSize) },
-  }, { headers: { 'Api-Revision': '2026-05-20' }, timeout: 480000, maxRetries: 0 });
+  }, { headers: CREATIVE_HTTP_OPTIONS.headers, timeout: CREATIVE_HTTP_OPTIONS.timeout, maxRetries: 0 });
   const outputs = response.outputs || response.steps?.flatMap((step: any) => step.content || []) || [];
   const image = response.output_image || outputs.find((output: any) => output.type === 'image');
   if (!image?.data || (image.mime_type && image.mime_type !== 'image/png')) throw new Error('Missing PNG image.');
@@ -52,7 +53,13 @@ export async function generateNanoBanana3Image(ai: any, input: {
     try {
       return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
     } catch (error) {
-      if (input.background === 'transparent') throw error;
+      const failure = error as { status?: number; message?: string; error?: any };
+      let body = failure?.error?.error || failure?.error;
+      try { body = JSON.parse(failure?.message || '')?.error || body; } catch { /* Ignore non-JSON provider text. */ }
+      const reason = (Array.isArray(body?.details) ? body.details.find((detail: any) => typeof detail?.reason === 'string')?.reason : undefined) || body?.status;
+      // Retry only schema/model rejection, never quota, timeout, local validation or billed output errors.
+      if (input.background !== 'opaque' || !(failure?.status === 404
+        || (failure?.status === 400 && reason === 'INVALID_ARGUMENT'))) throw error;
       const response = await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: input.parts }],
         config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: nearestGeminiAspectRatio(input.aspectRatio), imageSize: normalizeGeminiImageSize(input.imageSize) },
           ...(input.systemPrompt?.trim() ? { systemInstruction: input.systemPrompt.trim() } : {}) } });

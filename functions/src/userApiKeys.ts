@@ -159,19 +159,22 @@ function providerStatusError(provider: 'gemini' | 'openrouter', error: unknown):
     code = 'failed-precondition';
     message = provider === 'gemini' ? 'Google rejected your saved Gemini key. Check the Gemini key in Settings.'
       : 'OpenRouter rejected your saved API key. Check the OpenRouter key in Settings.';
-  } else if (status === 403) {
+  } else if (status === 400 && providerCode === 'FAILED_PRECONDITION') {
+    code = 'failed-precondition';
+    message = 'Google cannot use this Gemini key or project for image generation. Check your project billing, location eligibility and model access.';
+  } else if (status === 403 || (status === 400 && providerCode === 'PERMISSION_DENIED')) {
     code = 'permission-denied';
     message = `${name} denied access to this image request. Check your project permissions and model access.`;
-  } else if (status === 404) {
+  } else if (status === 404 || (status === 400 && providerCode === 'NOT_FOUND')) {
     code = 'failed-precondition';
     message = `${name} could not find the selected model. Check model access or select another model.`;
-  } else if (status === 429) {
+  } else if (status === 429 || (status === 400 && providerCode === 'RESOURCE_EXHAUSTED')) {
     code = 'resource-exhausted';
     message = `${name} hit a quota or rate limit. Check your provider balance or try again later.`;
-  } else if (status === 408 || status === 504) {
+  } else if (status === 408 || status === 504 || (status === 400 && providerCode === 'DEADLINE_EXCEEDED')) {
     code = 'deadline-exceeded';
     message = `${name} timed out while processing this image. Try again in a moment.`;
-  } else if (status >= 500) {
+  } else if (status >= 500 || (status === 400 && providerCode === 'UNAVAILABLE')) {
     code = 'unavailable';
     message = `${name} image generation is temporarily unavailable. Wait a moment and try again.`;
   }
