@@ -189,3 +189,5 @@ Nano Banana 3 source/reference edits, Brand Lock reference generation and transl
 
 
 Layout-preserving Split into layers, object edits, translation and canvas-aligned cutouts support the 14 Nano Banana 3 aspect ratios only. Resize unsupported sources before running these actions. The client and server allow 1% relative aspect rounding (native table rounding is at most 0.11%) and never stretch, crop, pad or recenter to simulate registration. Exact custom sizes remain deferred. Native output tiers require each edge within max(2px, 1%) of the documented tier dimensions, including 1:8 and 8:1. UPSCALE preserves original aspect; centered cutouts retain their standalone placement behavior.
+
+New Nano Banana 3 source/reference generation results are stored as PNGs in the authenticated user history Storage namespace and returned as URLs with dimensions and alpha metadata. History is saved before optional local caching, so a blocked download does not discard the billed version. No-reference generation keeps its existing response contract.

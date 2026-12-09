@@ -1,4 +1,6 @@
 import sharp from 'sharp';
+import { storeReferenceGeneration } from './generationStorage';
+import { randomBytes } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -20,16 +22,17 @@ function evaluate(source: string, globals: Record<string, unknown>) {
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, ...globals });
   return exports;
 }
-const common = { ...caps, HttpsError, normalizeLegacyModelId, assertInputPayloadBudget, validateGenerationReferences, createHash, normalizeOpenAIImageBackground: (v: unknown) => v, onCall: (_o: unknown, handler: unknown) => handler };
+const fakeStored = { imageUrl: 'https://firebasestorage.googleapis.com/v0/b/test/o/users%2Fsynthetic-owner%2Fhistory%2Fjob%2Fresult.png?alt=media', storagePath: 'users/synthetic-owner/history/job/result.png', mimeType: 'image/png', width: 1024, height: 1024, hasAlpha: true };
+const common = { storeReferenceGeneration: async () => fakeStored, ...caps, HttpsError, normalizeLegacyModelId, assertInputPayloadBudget, validateGenerationReferences, createHash, normalizeOpenAIImageBackground: (v: unknown) => v, onCall: (_o: unknown, handler: unknown) => handler };
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
-function funded(core?: typeof generateOpenRouterImageCore) {
+function funded(core?: typeof generateOpenRouterImageCore, store = common.storeReferenceGeneration, replay = false) {
   const calls: any[] = [], reservations: any[] = [], keys: string[] = [], events: string[] = [];
   const costs: number[] = [], deliveries: any[] = [], refunds: any[] = [];
   const text = read('paidAi');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithCredits =')).split(/\nexport /)[0], {
-    ...common, baseOptions: {}, OPENROUTER_API_KEY: { value: () => 'synthetic-binding' },
+    ...common, storeReferenceGeneration: store, baseOptions: {}, OPENROUTER_API_KEY: { value: () => 'synthetic-binding' },
     requireAuth: () => ({ uid: 'synthetic-owner', isAdmin: false }), getPaidModelPrice,
-    validateIdempotencyKey: (v: string) => v, readPaidDelivery: async (_uid: string, key: string) => { keys.push(key); return null; },
+    validateIdempotencyKey: (v: string) => v, readPaidDelivery: async (_uid: string, key: string) => { keys.push(key); return replay ? deliveries[0] || null : null; },
     enforceRateLimit: async () => {}, assertModelEnabled: async () => {}, ensureStarterGrant: async () => {},
     reserveCredits: async (input: unknown) => { reservations.push(input); return { reservationId: 'synthetic', balanceMilliCredits: 10000 }; },
     reserveSpendCapacity: async () => { events.push('hold'); }, releaseSpendCapacity: async () => {},
@@ -40,14 +43,14 @@ function funded(core?: typeof generateOpenRouterImageCore) {
   }).generateWithCredits;
   return { handler, calls, reservations, keys, events, costs, deliveries, refunds };
 }
-function byok(core?: typeof generateOpenRouterImageCore) {
+function byok(core?: typeof generateOpenRouterImageCore, store = common.storeReferenceGeneration, generatedImage = image) {
   const calls: any[] = [], keys: string[] = [];
   const text = read('userApiKeys');
   const handler = evaluate(text.slice(text.indexOf('export const generateWithUserKey ='), text.indexOf('// Admin tables cannot')), {
-    ...common, options: {}, enabled: async () => 'synthetic-owner',
+    ...common, storeReferenceGeneration: store, options: {}, enabled: async () => 'synthetic-owner',
     resolveUserApiKey: async (_uid: string, model: string) => { keys.push(model); return 'synthetic-user-key'; },
     generateOpenRouterImageCore: async (input: unknown) => { calls.push(input); return core ? core(input as any) : image; },
-    GoogleGenAI: class { models = { generateContent: async (request: unknown) => { calls.push(request); return { candidates: [{ content: { parts: [{ inlineData: { data: image.base64Data, mimeType: image.mimeType } }] } }] }; } }; },
+    GoogleGenAI: class { models = { generateContent: async (request: unknown) => { calls.push(request); return { candidates: [{ content: { parts: [{ inlineData: { data: generatedImage.base64Data, mimeType: generatedImage.mimeType } }] } }] }; } }; },
     UserKeyProviderError: class extends Error {}, warn() {},
   }).generateWithUserKey;
   return { handler, calls, keys };
@@ -202,3 +205,56 @@ for (const cost of [undefined, null, 'invalid', -1, 0, 0.090693]) {
     if (!malformed) assert.equal(credit.deliveries[0].actualCostUsd, expected);
   });
 }
+
+test('native high-entropy 2K reference outputs use URL-sized credit and saved-key delivery, preserve alpha and replay once', async () => {
+  const bytes = await sharp(randomBytes(2048 * 2048 * 4), { raw: { width: 2048, height: 2048, channels: 4 } }).png().toBuffer();
+  const base64Data = bytes.toString('base64');
+  const oldBytes = Buffer.byteLength(JSON.stringify({ imageUrl: `data:image/png;base64,${base64Data}`, base64Data }));
+  assert.ok(oldBytes > 32 * 1024 * 1024, `Old duplicated payload: ${oldBytes}`);
+  const saves: any[] = [];
+  const bucket: any = { name: 'synthetic-bucket', file: (path: string) => ({ save: async (stored: Buffer, options: any) => saves.push({ path, stored, options }) }) };
+  const store = async (uid: string, data: string, mime: string) => storeReferenceGeneration(uid, data, mime, bucket);
+  const core: any = async () => ({ base64Data, mimeType: 'image/png', actualCostUsd: .090693, usage: null, providerRequestId: 'synthetic' });
+  const credit = funded(core, store as any, true);
+  const request = { data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', imageSize: '2K', references: [image], idempotencyKey: 'synthetic-large-output' } };
+  const result = await credit.handler(request);
+  assert.deepEqual(plain(await credit.handler(request)), plain(result));
+  assert.equal(credit.calls.length, 1); assert.equal(credit.deliveries.length, 1);
+  assert.deepEqual(credit.costs, [.090693]); assert.equal(credit.refunds.length, 0);
+  const key = byok(core, store as any);
+  const keyResult = await key.handler({ data: { model: `openrouter:google/${caps.NANO_BANANA_3_MODEL}`, references: [image], imageSize: '2K' } });
+  assert.ok(Buffer.byteLength(JSON.stringify(keyResult)) < 64 * 1024); assert.equal(keyResult.base64Data, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(result)) < 64 * 1024);
+  assert.equal(result.base64Data, undefined); assert.equal(result.width, 2048); assert.equal(result.height, 2048); assert.equal(result.hasAlpha, true);
+  const geminiKey = byok(undefined, store as any, { base64Data, mimeType: 'image/png' });
+  const geminiResult = await geminiKey.handler({ data: { model: caps.NANO_BANANA_3_MODEL, references: [image], imageSize: '2K' } });
+  assert.ok(Buffer.byteLength(JSON.stringify(geminiResult)) < 64 * 1024); assert.equal(geminiResult.base64Data, undefined);
+  assert.equal(geminiKey.calls.length, 1);
+  assert.equal(saves.length, 3);
+  assert.notEqual(saves[0].path, saves[1].path);
+  for (const saved of saves) {
+    assert.match(saved.path, /^users\/synthetic-owner\/history\/[a-f0-9-]+\/[a-f0-9-]+-reference\.png$/);
+    assert.equal(saved.options.contentType, 'image/png'); assert.equal(saved.options.preconditionOpts.ifGenerationMatch, 0);
+    assert.ok(saved.options.metadata.metadata.firebaseStorageDownloadTokens);
+    assert.deepEqual(saved.stored, bytes);
+    const meta = await sharp(saved.stored).metadata(); assert.equal(meta.width, 2048); assert.equal(meta.height, 2048); assert.equal(meta.hasAlpha, true);
+  }
+});
+for (const cost of [0.090693, null]) test(`reference Storage failure refunds credits while retaining ${cost === null ? 'ceiling' : 'known'} billed spend`, async () => {
+  const credit = funded((async () => ({ ...image, actualCostUsd: cost })) as any, (async () => { throw Error('private SDK request/config/bytes'); }) as any);
+  await assert.rejects(credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', references: [image], idempotencyKey: 'synthetic-store-fail' } }), (error: any) => {
+    assert.equal(error.code, 'internal'); assert.doesNotMatch(error.message, /private|SDK|config|bytes/); return true;
+  });
+  assert.deepEqual(credit.costs, [cost ?? getPaidModelPrice(caps.NANO_BANANA_3_MODEL)!.costCeilingUsd]);
+  assert.equal(credit.refunds.length, 1); assert.equal(credit.deliveries.length, 0); assert.equal(credit.calls.length, 1);
+});
+
+test('reference Storage helper sanitizes SDK errors before propagation and rejects unsafe identities', async () => {
+  const bytes = await sharp({ create: { width: 1024, height: 1024, channels: 4, background: '#ffffff80' } }).png().toBuffer();
+  let saves = 0;
+  const bucket: any = { name: 'synthetic', file: () => ({ save: async () => { saves++; throw Error('private request/config/image bytes'); } }) };
+  for (const uid of ['owner', '../stranger', 'owner/stranger']) await assert.rejects(storeReferenceGeneration(uid, bytes.toString('base64'), 'image/png', bucket), (error: any) => {
+    assert.equal(error.code, 'internal'); assert.doesNotMatch(JSON.stringify(error), /private|request\/config|image bytes/); return true;
+  });
+  assert.equal(saves, 1);
+});

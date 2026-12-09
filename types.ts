@@ -64,7 +64,11 @@ export interface GenerationConfig {
 
 export interface GeneratedImage {
   imageUrl: string;
-  base64Data: string;
+  base64Data?: string;
+  storagePath?: string;
+  width?: number;
+  height?: number;
+  hasAlpha?: boolean;
   mimeType: string;
   modelId?: string;
   timestamp?: number;

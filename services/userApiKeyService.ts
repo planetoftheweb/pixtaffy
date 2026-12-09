@@ -36,7 +36,7 @@ export async function generateWithUserKey(payload: Record<string, unknown>): Pro
     result.svgCode = sanitizeSvg(result.svgCode);
     result.base64Data = btoa(unescape(encodeURIComponent(result.svgCode)));
   }
-  return { ...result, imageUrl: `data:${result.mimeType};base64,${result.base64Data}` };
+  return { ...result, imageUrl: result.storagePath ? result.imageUrl : `data:${result.mimeType};base64,${result.base64Data}` };
 }
 const source = async (image: GeneratedImage) => {
   const resolved = await resolveImageInputForRefinement(image);

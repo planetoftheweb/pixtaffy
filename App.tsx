@@ -1,3 +1,4 @@
+import { isOwnedStoredGeneration, cacheStoredGeneration } from './services/referenceDelivery';
 import { isSupportedSourceAspect, SUPPORTED_SOURCE_ASPECT_MESSAGE } from './utils/geminiImageCapabilities';
 import { TranslatePanel } from './components/TranslatePanel';
 import { TranslateBatchProgress } from './components/TranslateBatchProgress';
@@ -2433,10 +2434,11 @@ const App: React.FC = () => {
           const isSvgResult = result?.mimeType === 'image/svg+xml';
           const hasUsableBytes = isSvgResult
             ? Boolean(result?.svgCode && result.svgCode.trim().length > 0)
-            : Boolean(result?.base64Data && result.base64Data.length > 100);
+            : Boolean(result?.base64Data && result.base64Data.length > 100) || isOwnedStoredGeneration(result, runUser?.id);
           if (!hasUsableBytes) {
             throw new Error('Model returned an empty image - skipping');
           }
+          if (result.storagePath && !isOwnedStoredGeneration(result, runUser?.id)) throw new Error('Invalid stored image delivery.');
           const actualModelId = result.modelId || modelId;
 
           // Append into the SHARED tile for this top-level prompt entry. The
@@ -2468,6 +2470,7 @@ const App: React.FC = () => {
               }
               sharedBatchGenerations[promptEntryIndex] = generation;
               await historyService.saveGeneration(runUser, generation);
+              await cacheStoredGeneration(result, generation.id, generation.versions[0].id, cacheImageBlob);
               return generation;
             }
             const nextNumber = sharedBatchGeneration.versions.length + 1;
@@ -2487,6 +2490,7 @@ const App: React.FC = () => {
             };
             sharedBatchGenerations[promptEntryIndex] = updated;
             await historyService.updateGeneration(runUser, updated);
+            await cacheStoredGeneration(result, updated.id, newVersion.id, cacheImageBlob);
             return updated;
           });
 

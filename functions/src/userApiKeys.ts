@@ -1,3 +1,4 @@
+import { storeReferenceGeneration } from './generationStorage';
 import { assertInputPayloadBudget, validateGenerationReferences } from './paidAi';
 import { NANO_BANANA_3_MODEL, normalizeGeminiImageSize, supportsGeminiImageSize, generateNanoBanana3Image } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
@@ -285,6 +286,9 @@ export const generateWithUserKey = onCall(options, async request => {
       base64Data = result?.data; mimeType = result?.mimeType || mimeType;
     }
     if (!base64Data) throw new Error('Missing image');
+    if ([NANO_BANANA_3_MODEL, `openrouter:google/${NANO_BANANA_3_MODEL}`].includes(model) && (image || references.length)) {
+      return { ...await storeReferenceGeneration(uid, base64Data, mimeType), modelId: actualModelId };
+    }
     return { base64Data, mimeType, ...(model === 'gemini-nano-banana-3' ? { modelId: actualModelId } : {}) };
   } catch (error) {
     const safeError = error instanceof UserKeyProviderError ? error

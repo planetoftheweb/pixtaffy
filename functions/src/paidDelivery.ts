@@ -17,7 +17,11 @@ export interface CachedPaidDelivery {
     imageSize?: '1K' | '2K' | '4K';
     background?: 'auto' | 'opaque' | 'transparent';
     imageUrl: string;
-    base64Data: string;
+    base64Data?: string;
+    storagePath?: string;
+    width?: number;
+    height?: number;
+    hasAlpha?: boolean;
     mimeType: string;
     modelId: string;
     milliCreditsCharged: number;

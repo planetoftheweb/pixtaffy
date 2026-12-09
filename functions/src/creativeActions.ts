@@ -211,7 +211,11 @@ export async function validateCreativePixels(input: CreativeActionRequest) {
   } catch { throw new HttpsError('invalid-argument', 'Use a source at most 2048 pixels, below the upscale target, and a matching binary PNG mask with a white selection.'); }
 }
 export async function parseCreativeOutputs(response: any, request: CreativeActionRequest, width: number, height: number) {
-  if (request.kind === 'split_layers') return parseLayerOutputs(response);
+  if (request.kind === 'split_layers') {
+    const layers = await parseLayerOutputs(response);
+    if (layers.some(layer => !nb3NativeDimensionsMatch(layer.width, layer.height, nearestGeminiAspectRatio(`${width}:${height}`), request.params.imageSize))) throw retryError();
+    return layers;
+  }
   const blocks = (response.steps || []).filter((s: any) => s.type === 'model_output').flatMap((s: any) => s.content || []).filter((b: any) => b.type === 'image');
   if (!blocks.length && response.output_image) blocks.push(response.output_image);
   if (blocks.length !== 1 || blocks[0].mime_type !== 'image/png' || typeof blocks[0].data !== 'string' || blocks[0].data.length > 100_000_000) throw retryError();
@@ -228,9 +232,9 @@ export async function parseCreativeOutputs(response: any, request: CreativeActio
       const patches = Math.ceil(width / 32) * Math.ceil(height / 32);
       const scale = request.params.imageSize === '4K' ? (patches <= 2048 ? 4 : 2) : (patches <= 2048 ? 2 : 1);
       if (info.width !== width * scale || info.height !== height * scale) throw retryError();
-    } else if (request.params.mask && (info.width !== width || info.height !== height)) throw retryError();
-    else if (request.kind === 'translate' && !nb3NativeDimensionsMatch(info.width, info.height, nearestGeminiAspectRatio(`${width}:${height}`), request.params.imageSize)) throw retryError();
-    else if (request.kind !== 'translate' && Math.max(info.width, info.height) > (request.params.imageSize === '1K' ? 2048 : 4096)) throw retryError();
+    } else if (request.params.mask) {
+      if (info.width !== width || info.height !== height) throw retryError();
+    } else if (!nb3NativeDimensionsMatch(info.width, info.height, nearestGeminiAspectRatio(`${width}:${height}`), request.params.imageSize)) throw retryError();
     return [{ bytes, width: info.width, height: info.height, hasAlpha: !!meta.hasAlpha && transparent }];
   } catch { throw retryError(); }
 }

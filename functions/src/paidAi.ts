@@ -1,3 +1,4 @@
+import { storeReferenceGeneration } from './generationStorage';
 import { assertNb3InputImageCount, normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { geminiAssistCost } from "./geminiRates";
@@ -614,6 +615,7 @@ export const generateWithCredits = onCall(
     }
     const references = validateGenerationReferences(request.data?.references, modelId);
     if (request.data?.references !== undefined) assertInputPayloadBudget(request.data, references);
+    const deliveryLogError = (error: unknown) => references.length ? { code: 'unavailable' } : error;
     const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) {
       throw new HttpsError("failed-precondition", "This model is available with BYOK only.");
@@ -630,13 +632,13 @@ export const generateWithCredits = onCall(
     }
     const aspectRatio = String(request.data?.aspectRatio ?? "1:1");
     const cached = await readPaidDelivery(uid, idempotencyKey).catch((error) => {
-      logger.error("Paid delivery lookup failed", { uidHash: createHash("sha256").update(uid).digest("hex").slice(0, 12), error });
+      logger.error("Paid delivery lookup failed", { uidHash: createHash("sha256").update(uid).digest("hex").slice(0, 12), error: deliveryLogError(error) });
       throw new HttpsError("unavailable", "PixTaffy could not safely check this request. Try again with the same request id.");
     });
     if (cached) {
       if (cached.modelId !== modelId || (supportsGeminiTransparentBackground(modelId) && (normalizeGeminiImageSize(cached.payload.imageSize) !== imageSize || (cached.payload.background || "auto") !== background))) throw new HttpsError("already-exists", "This request id belongs to a different model.");
       await settleDeliveryWithRetry(cached).catch((error) => {
-        logger.error("Cached paid delivery settlement is still pending", { providerRequestId: cached.providerRequestId, error });
+        logger.error("Cached paid delivery settlement is still pending", { providerRequestId: cached.providerRequestId, error: deliveryLogError(error) });
       });
       return cached.payload;
     }
@@ -664,6 +666,7 @@ export const generateWithCredits = onCall(
         });
 
     let spendCapacityHeld = false;
+    let billedReferenceCost: number | undefined;
     try {
       await reserveSpendCapacity("openrouter", pricing.costCeilingUsd);
       spendCapacityHeld = true;
@@ -680,6 +683,7 @@ export const generateWithCredits = onCall(
       });
       // Unknown chat cost still consumes provider capacity, including unusable outputs.
       const actualCostUsd = generated.actualCostUsd ?? pricing.costCeilingUsd;
+      if (references.length) billedReferenceCost = actualCostUsd;
       if (generated.outputError) {
         // A billed but unusable response refunds credits without freeing provider spend.
         await recordSpend("openrouter", actualCostUsd, modelId, pricing.costCeilingUsd)
@@ -690,9 +694,9 @@ export const generateWithCredits = onCall(
       }
       const payload = {
         imageSize, background,
-        imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,
-        base64Data: generated.base64Data,
-        mimeType: generated.mimeType,
+        ...(references.length
+          ? await storeReferenceGeneration(uid, generated.base64Data, generated.mimeType)
+          : { imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`, base64Data: generated.base64Data, mimeType: generated.mimeType }),
         modelId,
         milliCreditsCharged: pricing.milliCredits,
         balanceMilliCredits: reservation.balanceMilliCredits,
@@ -723,7 +727,7 @@ export const generateWithCredits = onCall(
         .catch((error) => {
           // Leave the reserved capacity in place when accounting is briefly
           // unavailable. This fails closed and avoids overspending the cap.
-          logger.error("OpenRouter spend settlement deferred", { providerRequestId: generated.providerRequestId, error });
+          logger.error("OpenRouter spend settlement deferred", { providerRequestId: generated.providerRequestId, error: deliveryLogError(error) });
         });
       if (actualCostUsd > pricing.costCeilingUsd) {
         await disabledModelRef(modelId).set({
@@ -734,20 +738,28 @@ export const generateWithCredits = onCall(
           disabledAt: Date.now(),
           reason: "actual_cost_exceeded_ceiling",
         }).catch((error) => {
-          logger.error("Unable to disable an over-ceiling paid model", { modelId, actualCostUsd, error });
+          logger.error("Unable to disable an over-ceiling paid model", { modelId, actualCostUsd, error: deliveryLogError(error) });
         });
       }
       await settleDeliveryWithRetry(delivery).catch((error) => {
         // The credit is already reserved and the generated result is safely
         // cached. Return it now; a retry with the same request id settles the
         // same reservation without calling the provider again.
-        logger.error("Paid delivery settlement deferred", { providerRequestId: generated.providerRequestId, error });
+        logger.error("Paid delivery settlement deferred", { providerRequestId: generated.providerRequestId, error: deliveryLogError(error) });
       });
       return payload;
     } catch (error) {
+      // A valid provider result remains billed even when output storage fails.
+      if (spendCapacityHeld && billedReferenceCost !== undefined) {
+        await recordSpend("openrouter", billedReferenceCost, modelId, pricing.costCeilingUsd).catch(() => undefined);
+        spendCapacityHeld = false;
+      }
+      if (references.length && !(error instanceof HttpsError)) {
+        error = new HttpsError("internal", "The generated image could not be delivered. Your credits have been refunded.");
+      }
       if (spendCapacityHeld) {
         await releaseSpendCapacity("openrouter", pricing.costCeilingUsd).catch((releaseError) => {
-          logger.error("Unable to release OpenRouter spend capacity", { modelId, releaseError });
+          logger.error("Unable to release OpenRouter spend capacity", { modelId, releaseError: deliveryLogError(releaseError) });
         });
       }
       if (batchItem && batchReservationId) {

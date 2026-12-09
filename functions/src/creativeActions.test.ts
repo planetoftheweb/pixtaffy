@@ -18,7 +18,7 @@ async function input(): Promise<CreativeActionRequest> {
   return { kind: 'split_layers', route: 'key', idempotencyKey: 'synthetic-job-1234', generationId: 'generation-1', versionId: 'version-1',
     source: { base64Data: (await png()).toString('base64'), mimeType: 'image/png' }, params: { layerCount: 4, imageSize: '1K' } };
 }
-async function response(count = 4, width = 16, height = 9) {
+async function response(count = 4, width = 1344, height = 756) {
   const data = (await png(width, height)).toString('base64');
   return { steps: [{ type: 'thought', content: [{ type: 'image', data: 'ignore', mime_type: 'image/jpeg' }] },
     { type: 'model_output', content: Array.from({ length: count }, (_, i) => ({ type: 'image', data, mime_type: 'image/png', index: i })) }],
@@ -87,7 +87,7 @@ test('installed SDK transport preserves request revision, auth presence, v1beta 
 });
 
 test('parser collects every model_output image in order and ignores thought images and output_image', async () => {
-  const data = await response(3); const other = await png(16, 9);
+  const data = await response(3); const other = await png(1344, 756);
   data.steps.push({ type: 'model_output', content: [{ type: 'image', data: other.toString('base64'), mime_type: 'image/png', index: 3 }] } as any);
   const layers = await parseLayerOutputs({ ...data, output_image: { data: 'wrong' } });
   assert.equal(layers.length, 4); assert.deepEqual(layers[3].bytes, other);
@@ -459,7 +459,7 @@ for (const problem of ['storage', '400', '429', 'timeout', 'insufficient']) test
 });
 test('cutout requires real nonempty alpha and preserves PNG bytes verbatim', async () => {
   const req = await input(); req.kind = 'cutout'; req.params = { imageSize: '1K', prompt: 'cup', alignment: 'canvas' };
-  const bytes = await png(); const result = await parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: bytes.toString('base64') } }, req, 16, 9);
+  const bytes = await png(1344, 756); const result = await parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: bytes.toString('base64') } }, req, 16, 9);
   assert.deepEqual(result[0].bytes, bytes); assert.equal((result[0] as any).hasAlpha, true);
   for (const alpha of [0, 1]) {
     const opaque = await sharp({ create: { width: 16, height: 9, channels: 4, background: { r: 20, g: 50, b: 80, alpha } } }).png().toBuffer();
@@ -552,7 +552,8 @@ test('edit aggregate budget counts source, mask and references before any spend'
 });
 
 test('BYOK real request builder carries tagged base and mask plus all twelve references', async () => {
-  const { req, deps } = await editSetup('key');
+  const { req, deps, output } = await editSetup('key');
+  output.steps[1].content[0].data = (await png()).toString('base64');
   req.data.params.mask = { mimeType: 'image/png', base64Data: (await sharp({ create: { width: 16, height: 9, channels: 4, background: '#FFFFFF' } }).png().toBuffer()).toString('base64') };
   req.data.references = Array.from({ length: 12 }, () => ({ ...req.data.source }));
   let captured: any;
@@ -934,7 +935,7 @@ test('F2 funded ordinary edit captures typed source and references at actual sha
     calls++; const body = JSON.parse(options.body);
     assert.deepEqual(body.messages[0].content.slice(1), [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
     assert.equal(body.messages[0].content[0].text, state.req.data.params.prompt);
-    return new Response(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${(await png()).toString('base64')}` } }] } }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${(await png(1344, 756)).toString('base64')}` } }] } }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
   });
   await runCreativeAction(state.req, 'credits', state.deps); assert.equal(calls, 1);
 });
@@ -1104,7 +1105,7 @@ for (const kind of ['upscale', 'cutout'] as const) test(`${kind} original aspect
   const state = await editSetup('key'); state.req.data.kind = kind;
   state.req.data.params = kind === 'upscale' ? { imageSize: '2K' } : { imageSize: '1K', prompt: 'cup', alignment: 'centered' };
   state.req.data.source.base64Data = (await png(1024, 512)).toString('base64');
-  state.deps.generate = async () => { state.events.push('provider'); return { output_image: { mime_type: 'image/png', data: (await png(kind === 'upscale' ? 2048 : 1024, kind === 'upscale' ? 1024 : 512)).toString('base64') } }; };
+  state.deps.generate = async () => { state.events.push('provider'); return { output_image: { mime_type: 'image/png', data: (await png(kind === 'upscale' ? 2048 : 1344, kind === 'upscale' ? 1024 : 756)).toString('base64') } }; };
   await runCreativeAction(state.req, 'key', state.deps); assert.ok(state.events.includes('provider'));
 });
 test('ambiguous provider-marker acknowledgement conservatively settles and refunds through lost settlement acknowledgement and takeover', async () => {
@@ -1126,4 +1127,32 @@ test('ambiguous provider-marker acknowledgement conservatively settles and refun
   await runCreativeAction(req, 'credits', deps);
   assert.equal(balance.value, 12000); assert.equal(settled.size, 2); assert.equal(settled.get(old.hold), old.ceiling);
   assert.equal(events.filter(e => e === 'provider').length, 1); assert.equal(events.includes('unhold'), false);
+});
+
+test('native parser accepts all 14 ratios at both tiers for unmasked edit, cutout and credit/Gemini BYOK split', async () => {
+  const { NB3_NATIVE_DIMENSIONS } = await import('./geminiImageCapabilities');
+  for (const tiers of Object.values(NB3_NATIVE_DIMENSIONS)) for (const tier of ['1K', '2K'] as const) {
+    const [width, height] = tiers[tier];
+    const data = (await png(width, height)).toString('base64');
+    const creditLayers = await normalizeOpenRouterLayers(await nativeLayers(3, 'png', width, height), 3, width, height, tier);
+    assert.equal(creditLayers[0].width, width); assert.equal(creditLayers[0].height, height);
+    for (const kind of ['edit_object', 'cutout', 'split_layers'] as const) {
+      const request = await input(); request.kind = kind; request.params.imageSize = tier;
+      const content = Array.from({ length: kind === 'split_layers' ? 3 : 1 }, () => ({ type: 'image', mime_type: 'image/png', data }));
+      const outputs = await parseCreativeOutputs({ steps: [{ type: 'model_output', content }] }, request, width, height);
+      assert.equal(outputs[0].width, width); assert.equal(outputs[0].height, height);
+    }
+  }
+});
+for (const kind of ['edit_object', 'cutout', 'split_layers'] as const) test(`${kind} parser rejects tiny, lower-tier and over-tier native output`, async () => {
+  const request = await input(); request.kind = kind;
+  for (const [tier, edge] of [['2K', 16], ['2K', 1024], ['1K', 16], ['1K', 2048]] as const) {
+    request.params.imageSize = tier;
+    const data = (await png(edge, edge)).toString('base64');
+    await assert.rejects(parseCreativeOutputs({ steps: [{ type: 'model_output', content: Array.from({ length: kind === 'split_layers' ? 3 : 1 }, () => ({ type: 'image', mime_type: 'image/png', data })) }] }, request, 1024, 1024));
+  }
+});
+test('binary-mask parser rejects every output that differs from the prepared base', async () => {
+  const request = await input(); request.kind = 'edit_object'; request.params.mask = request.source;
+  for (const [width, height] of [[16, 10], [1344, 756]]) await assert.rejects(parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: (await png(width, height)).toString('base64') } }, request, 16, 9));
 });
