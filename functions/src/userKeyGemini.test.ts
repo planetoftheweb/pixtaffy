@@ -44,7 +44,7 @@ function setup(t: TestContext, slot = 'gemini', present = true) {
   return { logs, calls, mockFetch, run };
 }
 function failure(status: number, providerCode: string) {
-  return new Response(JSON.stringify({ error: { status: providerCode, message: `Unsupported response_format background. ${dummyKey} ${dummyPrompt}`,
+  return new Response(JSON.stringify({ error: { status: providerCode, message: `Request rejected. ${dummyKey} ${dummyPrompt}`,
     details: [{ reason: providerCode }] } }), { status, headers: { 'Content-Type': 'application/json' } });
 }
 function assertSafe(error: any, logs: unknown[], status: number | undefined, code: string, providerCode?: string, provider = 'gemini') {
@@ -164,13 +164,18 @@ test('opaque recognized key rejection after an unknown detail prevents fallback'
 });
 
 for (const message of ['Invalid inlineData image', 'Unsupported background reference image', 'Prompt is too long', undefined]) {
-  test(`opaque content or unspecified INVALID_ARGUMENT does not start fallback (${message || 'no message'})`, async t => {
+  test(`opaque generic INVALID_ARGUMENT falls back on the same key (${message || 'no message'})`, async t => {
     const mock = setup(t);
-    mock.mockFetch(() => Response.json({ error: { status: 'INVALID_ARGUMENT', message,
-      details: [{ reason: 'INVALID_ARGUMENT' }] } }, { status: 400 }));
-    await assert.rejects(() => mock.run({ background: 'opaque' }),
-      error => assertSafe(error, mock.logs, 400, 'invalid-argument', 'INVALID_ARGUMENT'));
-    assert.equal(mock.calls.length, 1, 'Content rejection must not repeat the same input on another endpoint');
+    mock.mockFetch(call => {
+      assert.ok(call.headers.get('x-goog-api-key') === dummyKey, 'Same synthetic key on both transports');
+      if (call.url.endsWith('/interactions')) {
+        return Response.json({ error: { status: 'INVALID_ARGUMENT', message } }, { status: 400 });
+      }
+      assert.match(call.url, /\/models\/gemini-nano-banana-3:generateContent$/);
+      return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
+    });
+    assert.equal((await mock.run({ background: 'opaque' })).base64Data, image);
+    assert.equal(mock.calls.length, 2);
   });
 }
 
