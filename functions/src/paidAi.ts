@@ -678,6 +678,14 @@ export const generateWithCredits = onCall(
         title: "PixTaffy",
       });
       const actualCostUsd = generated.actualCostUsd;
+      if (generated.outputError) {
+        // A billed but unusable response refunds credits without freeing provider spend.
+        await recordSpend("openrouter", actualCostUsd, modelId, pricing.costCeilingUsd)
+          .then(() => { spendCapacityHeld = false; })
+          // Keep the hold on settlement failure; never free billed provider capacity.
+          .catch(() => { spendCapacityHeld = false; });
+        throw new HttpsError("internal", "Image provider returned an unusable image. Please try again.");
+      }
       const payload = {
         imageSize, background,
         imageUrl: `data:${generated.mimeType};base64,${generated.base64Data}`,

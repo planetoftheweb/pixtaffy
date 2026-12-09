@@ -96,15 +96,19 @@ test('translate creates immutable sibling language versions, undo and history re
   assert.equal(exports.normalize('g', 1, { ...zh.versions[2], editMetadata: { action: 'translate', language: 'x'.repeat(99) } }, 0).editMetadata.language.length, 20);
 });
 test('browser BYOK OpenRouter typed references use actual fetch body and omit empty references', async () => {
-  const bodies = [];
+  const bodies = [], urls = [];
   const provider = load('services/openRouterService.ts', { './brandLockService': brand, '../utils/geminiImageCapabilities': { normalizeGeminiImageSize: v => v || '1K' }, '../utils/legacyModelNormalizer': { normalizeLegacyOpenRouterSlug: s => s }, '../constants': { OPENROUTER_MODEL_PREFIX: 'openrouter:' } },
-    { fetch: async (_url, options) => { bodies.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ data: [{ b64_json: 'synthetic' }] }) }; } });
+    { AbortSignal, atob, btoa, Blob, Uint8Array, createImageBitmap: async () => ({ width: 1024, height: 1024, close() {} }),
+      document: { createElement: () => ({ getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,YQ==' }) },
+      fetch: async (_url, options) => { urls.push(_url); bodies.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ data: [{ b64_json: 'synthetic' }], choices: [{ message: { images: [{ image_url: { url: 'data:image/jpeg;base64,YQ==' } }] } }] }) }; } });
   const options = { modelSlug: 'google/gemini-nano-banana-3' };
   await provider.generateOpenRouterImage('synthetic', { aspectRatio: '1:1' }, 'synthetic-key', options);
   const lock = { block: '', references: [{ base64Data: 'YQ==', mimeType: 'image/png' }, { base64Data: 'Yg==', mimeType: 'image/jpeg' }] };
   await provider.generateOpenRouterImage('synthetic', { aspectRatio: '1:1' }, 'synthetic-key', { ...options, brandLock: lock });
   assert.equal('input_references' in bodies[0], false);
-  assert.deepEqual(bodies[1].input_references, lock.references.map(ref => ({ type: 'image_url', image_url: { url: `data:${ref.mimeType};base64,${ref.base64Data}` } })));
+  assert.match(urls[0], /\/images$/); assert.match(urls[1], /\/chat\/completions$/);
+  assert.equal(bodies[1].reasoning.effort, 'medium');
+  assert.deepEqual(bodies[1].messages[0].content.slice(1), lock.references.map(ref => ({ type: 'image_url', image_url: { url: `data:${ref.mimeType};base64,${ref.base64Data}` } })));
 });
 test('translate UI rich tips, readable text, touch controls, amber confirm, Esc layers and nonblocking cancel', () => {
   const panel = read('components/TranslatePanel.tsx'), progress = read('components/TranslateBatchProgress.tsx');
@@ -152,4 +156,18 @@ test('translation request builder preflights source plus every brand reference, 
   for (const text of ['#ABCDEF', '#001122', 'Mona Sans', 'Inter', '"PixTaffy"']) assert.ok(on.params.prompt.includes(text));
   assert.throws(() => translate.buildTranslateRequest(row, source, 'credits', [], { references: Array(14).fill(source), block: '' }), /13 brand references/);
   assert.throws(() => translate.buildTranslateRequest(row, { ...source, base64Data: 'A'.repeat(7_000_000) }, 'credits', [], { references: [{ ...source, base64Data: 'A'.repeat(3_000_000) }], block: '' }), /Combined input/);
+});
+
+for (const failure of ['provider', 'timeout', 'multiple-images']) test(`browser NB3 reference chat ${failure} is safe and makes one request`, async () => {
+  let calls = 0;
+  const provider = load('services/openRouterService.ts', { './brandLockService': brand, '../utils/geminiImageCapabilities': { normalizeGeminiImageSize: v => v || '1K' }, '../utils/legacyModelNormalizer': { normalizeLegacyOpenRouterSlug: s => s }, '../constants': { OPENROUTER_MODEL_PREFIX: 'openrouter:' } }, {
+    AbortSignal,
+    fetch: async (url, options) => {
+      calls++; assert.match(url, /chat\/completions$/); assert.ok(options.signal);
+      if (failure === 'timeout') throw Object.assign(new Error('private payload'), { name: 'TimeoutError' });
+      return { ok: failure !== 'provider', json: async () => ({ error: { message: 'private payload' }, choices: [{ message: { images: [{}, {}] } }] }) };
+    },
+  });
+  await assert.rejects(provider.generateOpenRouterImage('synthetic', { aspectRatio: '1:1' }, 'synthetic', { modelSlug: 'google/gemini-nano-banana-3', brandLock: { block: '', references: [{ mimeType: 'image/png', base64Data: 'YQ==' }] } }), error => !String(error).includes('private'));
+  assert.equal(calls, 1);
 });

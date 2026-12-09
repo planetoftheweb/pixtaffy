@@ -23,6 +23,8 @@ export interface OpenRouterImageResult {
   providerRequestId: string | null;
   usage: Record<string, unknown> | null;
   actualCostUsd: number;
+  /** Billed response was unusable. Callers must settle spend before rejecting it. */
+  outputError?: boolean;
 }
 
 const SIZES_BY_ASPECT: Record<string, [string, string]> = {
@@ -69,6 +71,7 @@ export async function generateOpenRouterImageCore(input: {
     }
   }
   if (isNB3 && background !== 'auto') throw new Error('Explicit Nano Banana 3 backgrounds need your own Gemini key.');
+  if (isNB3 && input.inputReferences?.length) return generateOpenRouterReferenceImage(input, aspect || '1:1');
   const supportsTransparency = supportsOpenAIBackgroundOpenRouterSlug(input.modelSlug);
   if (supportsTransparency && background === "transparent") {
     prompt = `${TRANSPARENCY_PROMPT_HINT}\n\n${prompt}`;
@@ -130,6 +133,60 @@ export async function generateOpenRouterImageCore(input: {
     usage,
     actualCostUsd: Number((usage as { cost?: unknown } | null)?.cost ?? 0),
   };
+}
+
+/** Verified NB3 source/reference contract. No retry or endpoint fallback.
+ * https://openrouter.ai/docs/guides/overview/multimodal/image-generation
+ */
+async function generateOpenRouterReferenceImage(input: {
+  apiKey: string; modelSlug: string; prompt: string; imageSize?: unknown;
+  inputReferences?: string[]; title?: string;
+}, aspectRatio: string): Promise<OpenRouterImageResult> {
+  let json: any;
+  try {
+    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${input.apiKey.trim()}`, 'Content-Type': 'application/json',
+        'HTTP-Referer': 'https://pixtaffy.com', 'X-Title': input.title || 'PixTaffy' },
+      signal: AbortSignal.timeout(480_000),
+      body: JSON.stringify({ model: input.modelSlug, modalities: ['image', 'text'], reasoning: { effort: 'medium' },
+        image_config: { image_size: normalizeGeminiImageSize(input.imageSize), aspect_ratio: aspectRatio },
+        messages: [{ role: 'user', content: [{ type: 'text', text: input.prompt },
+          ...input.inputReferences!.map(url => ({ type: 'image_url', image_url: { url } }))] }] }),
+    });
+    if (!response.ok) throw Object.assign(new Error(), { status: response.status });
+    json = await response.json();
+  } catch (error) {
+    throw Object.assign(new Error('Image provider request failed.'), {
+      status: (error as { status?: number })?.status,
+      name: ['AbortError', 'TimeoutError'].includes((error as Error)?.name) ? 'TimeoutError' : 'Error',
+    });
+  }
+  const usage = json?.usage && typeof json.usage === 'object' ? json.usage : null;
+  const result: OpenRouterImageResult = { base64Data: '', mimeType: 'image/png', usage,
+    providerRequestId: typeof json?.id === 'string' ? json.id : null,
+    actualCostUsd: typeof usage?.cost === 'number' && Number.isFinite(usage.cost) && usage.cost >= 0 ? usage.cost : 0 };
+  try {
+    const images = json?.choices?.[0]?.message?.images;
+    if (!Array.isArray(images) || images.length !== 1) throw new Error();
+    const url = images[0]?.image_url?.url;
+    if (typeof url !== 'string' || url.length > 40_000_000) throw new Error();
+    const match = /^data:image\/(png|jpeg|webp);base64,([a-z0-9+/]+={0,2})$/i.exec(url);
+    if (!match || match[2].length % 4 !== 0) throw new Error();
+    const bytes = Buffer.from(match[2], 'base64');
+    if (bytes.toString('base64') !== match[2]) throw new Error();
+    const sharp = (await import('sharp')).default;
+    const image = sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'warning' });
+    const meta = await image.metadata();
+    if (meta.format !== match[1].toLowerCase() || !meta.width || !meta.height || (meta.pages && meta.pages !== 1)) throw new Error();
+    // Encoding conversion only: preserve canvas geometry and any genuine alpha.
+    const png = await image.png().toBuffer();
+    if (png.length > 30_000_000) throw new Error();
+    return { ...result, base64Data: png.toString('base64') };
+  } catch {
+    // Return cost metadata even when decoding fails so the caller retains billed spend.
+    return { ...result, outputError: true };
+  }
 }
 
 /** Single paid chat request. Output validation happens after durable cost checkpointing. */

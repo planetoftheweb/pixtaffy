@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -131,25 +132,27 @@ test('generation aggregate byte boundaries reject before reservations, key looku
 });
 
 
-test('funded Brand Lock generation and saved OpenRouter key edits capture typed references through the shared Images core', async t => {
+test('funded Brand Lock generation and saved OpenRouter key edits capture typed references through the shared chat core', async t => {
   const bodies: any[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+    assert.equal(_url, 'https://openrouter.ai/api/v1/chat/completions');
     bodies.push(JSON.parse(options.body));
-    return new Response(JSON.stringify({ data: [{ b64_json: 'YQ=='.repeat(30), media_type: 'image/png' }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+    const png = await sharp({ create: { width: 1024, height: 1024, channels: 3, background: '#ffffff' } }).png().toBuffer();
+    return new Response(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${png.toString('base64')}` } }] } }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
   });
   const credit = funded(generateOpenRouterImageCore);
   await credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', idempotencyKey: 'synthetic-wire', references: [image, image] } });
   const key = byok(generateOpenRouterImageCore);
   await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', action: 'refine', prompt: 'Synthetic', image, references: Array(13).fill(image) } });
   assert.equal(bodies.length, 2);
-  assert.equal(bodies[0].input_references.length, 2); assert.equal(bodies[1].input_references.length, 14);
+  assert.equal(bodies[0].messages[0].content.length - 1, 2); assert.equal(bodies[1].messages[0].content.length - 1, 14);
   for (const body of bodies) {
-    assert.ok(body.input_references.every((part: any) => part.type === 'image_url' && part.image_url.url === 'data:image/png;base64,YQ=='));
+    assert.ok(body.messages[0].content.slice(1).every((part: any) => part.type === 'image_url' && part.image_url.url === 'data:image/png;base64,YQ=='));
     for (const field of ['mask', 'task', 'thinking', 'background']) assert.equal(field in body, false);
   }
 });
 
-test('shared Images core keeps exact no-reference body for omitted and empty references, accepts 14 and rejects 15', async t => {
+test('shared chat core keeps exact no-reference body for omitted and empty references, accepts 14 and rejects 15', async t => {
   const bodies: string[] = [];
   t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
     bodies.push(options.body);
@@ -161,7 +164,20 @@ test('shared Images core keeps exact no-reference body for omitted and empty ref
   assert.equal(bodies[1], bodies[0]);
   const refs = Array.from({ length: 14 }, (_, i) => `data:image/png;base64,${i === 0 ? 'YQ==' : 'Yg=='}`);
   await generateOpenRouterImageCore({ ...input, inputReferences: refs });
-  assert.deepEqual(JSON.parse(bodies[2]).input_references, refs.map(url => ({ type: 'image_url', image_url: { url } })));
+  assert.deepEqual(JSON.parse(bodies[2]).messages[0].content.slice(1), refs.map(url => ({ type: 'image_url', image_url: { url } })));
   await assert.rejects(generateOpenRouterImageCore({ ...input, inputReferences: [...refs, refs[0]] }), /14 total/);
   assert.equal(bodies.length, 3);
+});
+
+test('saved NB3 OpenRouter key includes source even when the references field is omitted', async () => {
+  const key = byok();
+  await key.handler({ data: { model: 'openrouter:google/gemini-nano-banana-3', action: 'refine', prompt: 'Synthetic', image } });
+  assert.deepEqual(plain(key.calls[0].inputReferences), ['data:image/png;base64,YQ==']);
+});
+
+test('funded Brand Lock invalid billed chat settles actual cost and refunds without delivery', async t => {
+  const credit = funded(generateOpenRouterImageCore);
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({ id: 'synthetic-billed', usage: { cost: 0.090693 }, choices: [{ message: { images: [] } }] })));
+  await assert.rejects(credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', idempotencyKey: 'synthetic-invalid-wire', references: [image] } }), /unusable image/);
+  assert.deepEqual(credit.events, ['hold', 'spend']);
 });

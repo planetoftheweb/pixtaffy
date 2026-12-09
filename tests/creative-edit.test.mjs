@@ -36,16 +36,17 @@ test('complete input count accepts 14 and rejects 15', () => {
 test('OpenRouter includes all references and preserves the no-reference body', async () => {
   const bodies = [];
   const provider = load('functions/src/openRouterProvider.ts', {
+    sharp: {},
     './geminiImageCapabilities': caps,
     './legacyModelNormalizer': { normalizeLegacyOpenRouterSlug: s => s },
     './openaiImageBackground': { normalizeOpenAIImageBackground: v => v || 'auto', supportsOpenAIBackgroundOpenRouterSlug: () => false },
-  }, { fetch: async (_url, options) => { bodies.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ data: [{ b64_json: 'a'.repeat(100) }] }) }; } });
+  }, { AbortSignal, fetch: async (_url, options) => { bodies.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ data: [{ b64_json: 'a'.repeat(100) }] }) }; } });
   const input = { apiKey: 'synthetic', modelSlug: 'google/gemini-nano-banana-3', prompt: 'synthetic' };
   await provider.generateOpenRouterImageCore(input);
   assert.deepEqual(JSON.parse(JSON.stringify(bodies[0])), { model: input.modelSlug, prompt: input.prompt, response_format: 'b64_json', resolution: '1K', aspect_ratio: '1:1' });
   const refs = Array(14).fill('data:image/png;base64,YQ==');
   await provider.generateOpenRouterImageCore({ ...input, inputReferences: refs });
-  assert.deepEqual(bodies[1].input_references, refs.map(url => ({ type: 'image_url', image_url: { url } })));
+  assert.deepEqual(bodies[1].messages[0].content.slice(1), refs.map(url => ({ type: 'image_url', image_url: { url } })));
   for (const field of ['mask', 'task', 'thinking', 'background']) assert.equal(field in bodies[1], false);
   await assert.rejects(provider.generateOpenRouterImageCore({ ...input, inputReferences: [...refs, refs[0]] }), /14 total/);
   assert.equal(bodies.length, 2);

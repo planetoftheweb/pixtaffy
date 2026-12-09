@@ -363,13 +363,13 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
         const generated = await deps.generateCredit({ apiKey: key, modelSlug: 'google/gemini-nano-banana-3', prompt: input.params.prompt!,
           imageSize: input.params.imageSize, aspectRatio: nearestGeminiAspectRatio(`${source.width}:${source.height}`),
           inputReferences: [input.source, ...(input.references || [])].map(part => `data:${part.mimeType};base64,${part.base64Data}`) });
-        response = { output_image: { mime_type: generated.mimeType, data: generated.base64Data }, usage: generated.usage, actualCostUsd: generated.actualCostUsd };
+        response = { output_image: { mime_type: generated.mimeType, data: generated.base64Data }, usage: generated.usage, actualCostUsd: generated.actualCostUsd, outputError: generated.outputError, providerRequestId: generated.providerRequestId };
       }
       billedCost = typeof response.actualCostUsd === 'number' && Number.isFinite(response.actualCostUsd) && response.actualCostUsd >= 0
         ? response.actualCostUsd : creativeUsageCost(response, input.params.layerCount || 1, input.params.imageSize, input.kind);
       // Checkpoint before parsing or storing. A lost acknowledgement must recover this exact hold and cost.
       try {
-        await deps.write(uid, input.idempotencyKey, { ...cached, cost: billedCost }, cached.storageGeneration);
+        await deps.write(uid, input.idempotencyKey, { ...cached, cost: billedCost, providerRequestId: response.providerRequestId ?? null }, cached.storageGeneration);
         checkpointed = true;
       } catch {
         const saved = await deps.read(uid, input.idempotencyKey);
@@ -380,6 +380,7 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
       if (checkpoint?.attemptId !== attemptId) throw safeCreativeError(null);
       cached = checkpoint;
     } else response = await deps.generate(key, buildNb3Interaction(input, source.width, source.height));
+    if (response.outputError) throw retryError();
     const layers = route === 'credits' && input.kind === 'split_layers'
       ? await normalizeOpenRouterLayers(response.images, input.params.layerCount!, source.width, source.height, input.params.imageSize as '1K' | '2K')
       : await parseCreativeOutputs(response, input, source.width, source.height);
@@ -388,7 +389,7 @@ export async function runCreativeAction(request: CallableRequest, route: Creativ
     const cost = billedCost ?? 0;
     const result: CreativeActionResult = { kind: input.kind, modelId: NANO_BANANA_3_MODEL, outputs, providerImageCount: layers.length,
       ...(route === 'credits' ? { milliCreditsCharged: price.milliCredits, balanceMilliCredits } : {}) };
-    const delivery = { fingerprint, result, attemptId, createdAt: claim.createdAt, reservationId, hold, cost, provider, ceiling: price.costCeilingUsd };
+    const delivery = { fingerprint, result, attemptId, createdAt: claim.createdAt, reservationId, hold, cost, provider, providerRequestId: response.providerRequestId ?? null, ceiling: price.costCeilingUsd };
     try { await deps.write(uid, input.idempotencyKey, delivery, cached.storageGeneration); durable = true; }
     catch {
       // If a read also fails, retain the claim: never delete a possibly durable result.

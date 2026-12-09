@@ -212,7 +212,7 @@ export const generateWithUserKey = onCall(options, async request => {
     throw new HttpsError('failed-precondition', 'Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   }
   const references = validateGenerationReferences(request.data?.references, model, image ? 1 : 0);
-  if (request.data?.references !== undefined) assertInputPayloadBudget(request.data, [...(image ? [image] : []), ...references]);
+  if (request.data?.references !== undefined || (image && model === `openrouter:google/${NANO_BANANA_3_MODEL}`)) assertInputPayloadBudget(request.data, [...(image ? [image] : []), ...references]);
   const key = await resolveUserApiKey(uid, model);
   if (!key) throw new HttpsError('failed-precondition', 'Configure a provider key in Settings.');
   try {
@@ -238,7 +238,8 @@ export const generateWithUserKey = onCall(options, async request => {
         const body = await response.json() as any;
         return (body.data || []).map((m: any) => ({ slug: m.id, name: m.name }));
       }
-      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, ...(references.length || (request.data?.references !== undefined && image) ? { inputReferences: [...(image ? [`data:${image.mimeType};base64,${image.base64Data}`] : []), ...references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`)] } : {}), aspectRatio: config.aspectRatio, ...(model === `openrouter:google/${NANO_BANANA_3_MODEL}` ? { imageSize, background } : {}), title: 'PixTaffy' });
+      const result = await generateOpenRouterImageCore({ apiKey: key, modelSlug: model.replace(/^openrouter:/, ''), prompt: fullPrompt, ...(references.length || ((request.data?.references !== undefined || model === `openrouter:google/${NANO_BANANA_3_MODEL}`) && image) ? { inputReferences: [...(image ? [`data:${image.mimeType};base64,${image.base64Data}`] : []), ...references.map(ref => `data:${ref.mimeType};base64,${ref.base64Data}`)] } : {}), aspectRatio: config.aspectRatio, ...(model === `openrouter:google/${NANO_BANANA_3_MODEL}` ? { imageSize, background } : {}), title: 'PixTaffy' });
+      if (result.outputError) throw new Error('Image provider returned an unusable image.');
       base64Data = result.base64Data; mimeType = result.mimeType;
     } else if (model.startsWith('openai')) {
       const apiModel = ({ 'openai-2.6': 'gpt-image-2.6-sunburst', 'openai-2.6-flare': 'gpt-image-2.6-flare', 'openai-2.5': 'gpt-image-2.5-sunburst', 'openai-flare': 'gpt-image-2.5-flare', 'openai-mini': 'gpt-image-1-mini' } as Record<string, string>)[model] || 'gpt-image-1.5';

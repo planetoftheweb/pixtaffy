@@ -6,7 +6,8 @@ import { GenerationConfig, GeneratedImage } from '../types';
 import { OPENROUTER_MODEL_PREFIX } from '../constants';
 
 /**
- * OpenRouter image generation (BYOK). Uses the dedicated Images API
+ * OpenRouter image generation (BYOK). NB3 references use verified chat.
+ * No-reference generation uses the dedicated Images API
  * (https://openrouter.ai/docs — POST /api/v1/images), which routes to 30+
  * image models (Seedream, FLUX, Recraft, Riverflow, …) with one key.
  *
@@ -86,6 +87,44 @@ export const generateOpenRouterImage = async (
   const fullPrompt = options.systemPrompt?.trim()
     ? `${options.systemPrompt.trim()}\n\n${prompt}`
     : prompt;
+
+  if (isNB3 && options.brandLock?.references.length) {
+    // Verified NB3 multimodal chat contract. One call, without paid fallback retries.
+    // https://openrouter.ai/docs/guides/overview/multimodal/image-generation
+    try {
+      const aspect = (config.aspectRatio || '1:1').trim().replace(/_/g, ':').replace(/\s+/g, '');
+      const response = await fetch(`${OPENROUTER_API_BASE}/chat/completions`, {
+        method: 'POST', headers: { Authorization: `Bearer ${apiKey.trim()}`, 'Content-Type': 'application/json', 'X-Title': 'PixTaffy' },
+        signal: AbortSignal.timeout(480_000),
+        body: JSON.stringify({ model: options.modelSlug, modalities: ['image', 'text'], reasoning: { effort: 'medium' },
+          image_config: { image_size: normalizeGeminiImageSize(options.imageSize), aspect_ratio: aspect },
+          messages: [{ role: 'user', content: [{ type: 'text', text: fullPrompt },
+            ...options.brandLock.references.map(ref => ({ type: 'image_url', image_url: { url: `data:${ref.mimeType};base64,${ref.base64Data}` } }))] }] }),
+      });
+      if (!response.ok) throw new Error();
+      const json = await response.json();
+      const images = json?.choices?.[0]?.message?.images;
+      if (!Array.isArray(images) || images.length !== 1) throw new Error();
+      const url = images[0]?.image_url?.url;
+      if (typeof url !== 'string' || url.length > 40_000_000) throw new Error();
+      const match = /^data:(image\/(?:png|jpeg|webp));base64,([a-z0-9+/]+={0,2})$/i.exec(url);
+      if (!match || match[2].length % 4 !== 0 || btoa(atob(match[2])) !== match[2]) throw new Error();
+      const bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0));
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: match[1] }), { imageOrientation: 'none' });
+      try {
+        if (!bitmap.width || !bitmap.height || bitmap.width * bitmap.height > 40_000_000) throw new Error();
+        const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;
+        const context = canvas.getContext('2d'); if (!context) throw new Error();
+        context.drawImage(bitmap, 0, 0);
+        const imageUrl = canvas.toDataURL('image/png');
+        if (!imageUrl.startsWith('data:image/png;base64,') || imageUrl.length > 40_000_000) throw new Error();
+        return { imageUrl, base64Data: imageUrl.split(',')[1], mimeType: 'image/png', modelId: `${OPENROUTER_MODEL_PREFIX}${options.modelSlug}` };
+      } finally { bitmap.close(); }
+    } catch (error) {
+      throw new Error(['AbortError', 'TimeoutError'].includes((error as Error)?.name)
+        ? 'Image provider timed out. Please try again.' : 'Image provider request failed. Please try again.');
+    }
+  }
 
   const base: Record<string, unknown> = {
     model: normalizeLegacyOpenRouterSlug(options.modelSlug).replace(/^(google\/gemini-[a-z0-9.-]*-image)-preview$/i, '$1'),

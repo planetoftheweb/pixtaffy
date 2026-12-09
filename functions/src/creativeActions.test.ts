@@ -884,13 +884,14 @@ test('translate credits capture actual typed source first plus brand references 
   const state = await translateSetup('credits'); state.req.data.references = [state.req.data.source, state.req.data.source];
   state.req.data.params.prompt = 'Brand Lock: exact #ABCDEF palette and Mona Sans font.';
   const image = (await png()).toString('base64'); let calls = 0;
-  t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+  t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+    assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
     calls++; const body = JSON.parse(options.body);
     assert.equal(body.model, 'google/gemini-nano-banana-3');
-    assert.deepEqual(body.input_references, [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
-    for (const phrase of ['es', 'layout', 'fonts', 'colors', '"PixTaffy"', '#ABCDEF', 'Mona Sans']) assert.ok(body.prompt.includes(phrase));
+    assert.deepEqual(body.messages[0].content.slice(1), [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
+    for (const phrase of ['es', 'layout', 'fonts', 'colors', '"PixTaffy"', '#ABCDEF', 'Mona Sans']) assert.ok(body.messages[0].content[0].text.includes(phrase));
     for (const field of ['mask', 'task', 'thinking', 'background']) assert.equal(field in body, false);
-    return new Response(JSON.stringify({ data: [{ b64_json: image, media_type: 'image/png' }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+    return new Response(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${image}` } }] } }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
   });
   state.deps.generateCredit = generateOpenRouterImageCore;
   await runCreativeAction(state.req, 'credits', state.deps); assert.equal(calls, 1);
@@ -922,14 +923,52 @@ for (const reason of ['validation', 'timeout', 'provider'] as const) test(`trans
   assert.equal(state.events.includes('unhold'), reason !== 'validation');
 });
 
-test('F2 funded ordinary edit captures typed source and references at actual shared Images fetch', async t => {
+test('F2 funded ordinary edit captures typed source and references at actual shared chat fetch', async t => {
   const state = await editSetup('credits'); state.req.data.references = [state.req.data.source];
   state.deps.generateCredit = generateOpenRouterImageCore; let calls = 0;
-  t.mock.method(globalThis, 'fetch', async (_url: any, options: any) => {
+  t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+    assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
     calls++; const body = JSON.parse(options.body);
-    assert.deepEqual(body.input_references, [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
-    assert.equal(body.prompt, state.req.data.params.prompt);
-    return new Response(JSON.stringify({ data: [{ b64_json: (await png()).toString('base64'), media_type: 'image/png' }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
+    assert.deepEqual(body.messages[0].content.slice(1), [state.req.data.source, ...state.req.data.references].map((part: any) => ({ type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.base64Data}` } })));
+    assert.equal(body.messages[0].content[0].text, state.req.data.params.prompt);
+    return new Response(JSON.stringify({ choices: [{ message: { images: [{ image_url: { url: `data:image/png;base64,${(await png()).toString('base64')}` } }] } }], usage: { cost: 0.04 } }), { headers: { 'Content-Type': 'application/json' } });
   });
   await runCreativeAction(state.req, 'credits', state.deps); assert.equal(calls, 1);
+});
+
+for (const format of ['jpeg', 'webp', 'png'] as const) test(`NB3 chat ${format} becomes PNG without geometry or alpha changes`, async t => {
+  const source = sharp({ create: { width: 1344, height: 756, channels: 4, background: { r: 20, g: 40, b: 60, alpha: 0.5 } } });
+  const bytes = await source[format]().toBuffer();
+  t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+    assert.equal(url, 'https://openrouter.ai/api/v1/chat/completions');
+    assert.ok(options.signal instanceof AbortSignal);
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.modalities, ['image', 'text']); assert.deepEqual(body.reasoning, { effort: 'medium' });
+    assert.deepEqual(body.image_config, { image_size: '1K', aspect_ratio: '16:9' });
+    for (const field of ['task', 'mask', 'background']) assert.equal(JSON.stringify(body).includes(`"${field}"`), false);
+    return new Response(JSON.stringify({ id: 'synthetic-chat-id', usage: { cost: 0.0674925 }, choices: [{ message: { images: [{ image_url: { url: `data:image/${format};base64,${bytes.toString('base64')}` } }] } }] }));
+  });
+  const result = await generateOpenRouterImageCore({ apiKey: 'synthetic', modelSlug: 'google/gemini-nano-banana-3', prompt: 'synthetic', aspectRatio: '16:9', inputReferences: ['data:image/png;base64,YQ=='] });
+  assert.equal(result.outputError, undefined); assert.equal(result.mimeType, 'image/png');
+  assert.equal(result.actualCostUsd, 0.0674925); assert.equal(result.providerRequestId, 'synthetic-chat-id');
+  const meta = await sharp(Buffer.from(result.base64Data, 'base64')).metadata();
+  assert.equal(meta.width, 1344); assert.equal(meta.height, 756); assert.equal(meta.format, 'png');
+  if (format !== 'jpeg') { assert.ok(meta.hasAlpha); const stats = await sharp(Buffer.from(result.base64Data, 'base64')).stats(); assert.ok(stats.channels[3].min > 0 && stats.channels[3].max < 255); }
+});
+
+for (const images of [[], [{ image_url: { url: 'https://example.invalid/image.png' } }], [{ image_url: { url: 'data:image/png;base64,YQ==' } }], [{ image_url: { url: 'data:image/png;base64,YQ==' } }, { image_url: { url: 'data:image/png;base64,Yg==' } }]]) test(`billed invalid chat output ${JSON.stringify(images).length} refunds credits and retains actual spend`, async t => {
+  const state = await translateSetup('credits'); state.deps.generateCredit = generateOpenRouterImageCore;
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return new Response(JSON.stringify({ id: 'synthetic-billed', usage: { cost: 0.0488925 }, choices: [{ message: { images } }] })); });
+  const originalSpend = state.deps.recordSpendWithRetry;
+  state.deps.recordSpendWithRetry = async (...args: any[]) => { assert.equal(args[1], 0.0488925); return (originalSpend as any)(...args); };
+  await assert.rejects(runCreativeAction(state.req, 'credits', state.deps));
+  assert.equal(calls, 1); assert.ok(state.events.includes('spend')); assert.ok(state.events.includes('release')); assert.equal(state.events.includes('unhold'), false);
+});
+
+for (const name of ['TimeoutError', 'Error']) test(`NB3 reference chat ${name} stays generic and never retries`, async t => {
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; throw Object.assign(new Error('private provider payload'), { name }); });
+  await assert.rejects(generateOpenRouterImageCore({ apiKey: 'synthetic', modelSlug: 'google/gemini-nano-banana-3', prompt: 'synthetic', inputReferences: ['data:image/png;base64,YQ=='] }), error => !String(error).includes('private') && (error as Error).name === name);
+  assert.equal(calls, 1);
 });
