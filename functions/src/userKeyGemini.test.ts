@@ -1,0 +1,146 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { encryptKey, generateWithUserKey, resolveUserApiKey } from './userApiKeys';
+import { nearestGeminiAspectRatio, GEMINI_EXTENDED_ASPECT_RATIOS } from './geminiImageCapabilities';
+
+const dummyKey = 'synthetic-provider-credential';
+const dummyPrompt = 'synthetic confidential illustration';
+const image = 'aW1hZ2U=';
+const auth = { uid: 'synthetic-owner', token: { firebase: { sign_in_provider: 'password' } } };
+function setup(t: TestContext, slot = 'gemini', present = true) {
+  const secret = 'synthetic-encryption-value';
+  const previous = process.env.USER_API_KEYS_ENCRYPTION_KEY;
+  process.env.USER_API_KEYS_ENCRYPTION_KEY = secret;
+  t.after(() => {
+    if (previous === undefined) delete process.env.USER_API_KEYS_ENCRYPTION_KEY;
+    else process.env.USER_API_KEYS_ENCRYPTION_KEY = previous;
+  });
+  const record = encryptKey(dummyKey, secret, `${auth.uid}:${slot}`);
+  const flags = require('./featureFlags');
+  t.mock.method(flags, 'userKeysMode', async () => true);
+  t.mock.method(flags, 'serverSideUserKeysEnabled', async () => false);
+  t.mock.method(flags, 'namedFlagEnabled', async () => false);
+  t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => ({
+    doc: (path: string) => {
+      assert.ok([`userApiKeys/${auth.uid}`, `users/${auth.uid}`].includes(path));
+      return { get: async () => ({ data: () => path.startsWith('userApiKeys/') ? { keys: present ? { [slot]: record } : {} } : {} }) };
+    },
+  }));
+  const logs: unknown[] = [];
+  t.mock.method(require('firebase-functions/logger'), 'warn', (...args: unknown[]) => logs.push(args));
+  t.mock.method(console, 'warn', () => {});
+  const calls: { url: string; headers: Headers; body: any }[] = [];
+  const mockFetch = (handler: (call: typeof calls[number]) => Response) => {
+    t.mock.method(globalThis, 'fetch', async (url: any, init: any) => {
+      const request = url instanceof Request ? url : new Request(url, init);
+      const call = { url: request.url, headers: request.headers, body: request.method === 'GET' ? undefined : JSON.parse(await request.text()) };
+      calls.push(call);
+      return handler(call);
+    });
+  };
+  const run = (payload: Record<string, unknown> = {}) => generateWithUserKey.run({ auth,
+    data: { model: 'gemini-nano-banana-3', background: 'transparent', prompt: dummyPrompt, config: { aspectRatio: '7:5' }, ...payload },
+  } as any);
+  return { logs, calls, mockFetch, run };
+}
+function failure(status: number, providerCode: string) {
+  return new Response(JSON.stringify({ error: { status: providerCode, message: `${dummyKey} ${dummyPrompt}`,
+    details: [{ reason: providerCode }] } }), { status, headers: { 'Content-Type': 'application/json' } });
+}
+function assertSafe(error: any, logs: unknown[], status: number, code: string, providerCode?: string, provider = 'gemini') {
+  assert.equal(error.code, code);
+  assert.deepEqual(error.details, { provider, providerStatus: status, ...(providerCode ? { providerCode } : {}) });
+  for (const value of [error.message, JSON.stringify(error.details), JSON.stringify(logs)]) {
+    assert.ok(!value.includes(dummyKey), 'No synthetic credential leak');
+    assert.ok(!value.includes(dummyPrompt), 'No synthetic prompt leak');
+    assert.ok(!value.includes('Authorization'), 'No header leak');
+  }
+  assert.equal(logs.length, 1);
+  assert.equal((logs[0] as any)[1].providerStatus, status);
+  return true;
+}
+
+test('user-key SDK Interactions uses v1beta, revision, explicit background and nearest supported ratio', async t => {
+  const mock = setup(t);
+  mock.mockFetch(call => {
+    assert.match(call.url, /\/v1beta\/interactions$/);
+    assert.equal(call.headers.get('api-revision'), '2026-05-20');
+    assert.ok(call.headers.get('x-goog-api-key') === dummyKey, 'Uses saved synthetic Gemini key');
+    assert.equal(call.body.response_format.background, 'transparent');
+    assert.equal(call.body.response_format.aspect_ratio, nearestGeminiAspectRatio('7:5'));
+    assert.ok(GEMINI_EXTENDED_ASPECT_RATIOS.includes(call.body.response_format.aspect_ratio));
+    return Response.json({ outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] });
+  });
+  assert.equal((await mock.run()).base64Data, image);
+  assert.equal(mock.calls.length, 1);
+});
+
+test('opaque Interactions 400 falls back to NB3 generateContent on the same saved key', async t => {
+  const mock = setup(t);
+  mock.mockFetch(call => {
+    assert.ok(call.headers.get('x-goog-api-key') === dummyKey, 'Same synthetic key on both transports');
+    if (call.url.endsWith('/interactions')) {
+      assert.equal(call.body.response_format.background, 'opaque');
+      return failure(400, 'INVALID_ARGUMENT');
+    }
+    assert.match(call.url, /\/v1beta\/models\/gemini-nano-banana-3:generateContent$/);
+    assert.equal(call.body.generationConfig.imageConfig.aspectRatio, nearestGeminiAspectRatio('7:5'));
+    assert.equal(call.body.generationConfig.imageConfig.imageSize, '2K');
+    assert.ok(call.body.contents[0].parts[0].text.includes(dummyPrompt));
+    return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
+  });
+  assert.equal((await mock.run({ background: 'opaque', imageSize: '2K' })).base64Data, image);
+  assert.equal(mock.calls.length, 2);
+});
+
+test('opaque double 400 reports invalid-argument instead of the previous generic internal', async t => {
+  const mock = setup(t);
+  mock.mockFetch(() => failure(400, 'INVALID_ARGUMENT'));
+  await assert.rejects(() => mock.run({ background: 'opaque', config: { aspectRatio: '16:9' } }),
+    error => assertSafe(error, mock.logs, 400, 'invalid-argument', 'INVALID_ARGUMENT'));
+  assert.equal(mock.calls.length, 2);
+});
+
+for (const [status, reason, code] of [
+  [400, 'INVALID_ARGUMENT', 'invalid-argument'], [400, 'API_KEY_INVALID', 'failed-precondition'],
+  [401, 'API_KEY_INVALID', 'failed-precondition'], [403, 'PERMISSION_DENIED', 'permission-denied'],
+  [404, 'NOT_FOUND', 'failed-precondition'], [429, 'RESOURCE_EXHAUSTED', 'resource-exhausted'],
+  [408, 'DEADLINE_EXCEEDED', 'deadline-exceeded'], [504, 'DEADLINE_EXCEEDED', 'deadline-exceeded'],
+  [500, 'UNAVAILABLE', 'unavailable'], [503, 'UNAVAILABLE', 'unavailable'],
+  [400, dummyKey, 'invalid-argument'],
+] as const) {
+  test(`transparent Gemini ${status} maps safely to ${code} without opaque fallback (${reason === dummyKey ? 'unknown reason' : reason})`, async t => {
+    const mock = setup(t);
+    mock.mockFetch(() => failure(status, reason));
+    await assert.rejects(mock.run, error => assertSafe(error, mock.logs, status, code, reason === dummyKey ? undefined : reason));
+    assert.equal(mock.calls.length, 1, 'Transparent never retries as opaque and Interactions retries are disabled');
+  });
+}
+for (const action of ['models', 'generate']) {
+  for (const [status, code] of [[400, 'invalid-argument'], [401, 'failed-precondition'], [403, 'permission-denied'], [429, 'resource-exhausted'], [503, 'unavailable']] as const) {
+    test(`OpenRouter ${action} HTTP ${status} maps safely to ${code}`, async t => {
+      const mock = setup(t, 'openrouter');
+      mock.mockFetch(() => failure(status, dummyKey));
+      await assert.rejects(() => mock.run({ model: 'openrouter:synthetic/image', action, background: 'auto' }),
+        error => assertSafe(error, mock.logs, status, code, undefined, 'openrouter'));
+    });
+  }
+}
+for (const [model, slot] of [['gemini', 'gemini'], ['gemini-nano-banana-3', 'gemini'], ['gemini-nano-banana-3', 'gemini-nano-banana-3'], ['openai-2.5', 'openai'], ['openrouter:synthetic/image', 'openrouter']]) {
+  test(`server resolves ${model} through its ${slot} slot only`, async t => {
+    setup(t, slot);
+    assert.ok(await resolveUserApiKey(auth.uid, model) === dummyKey, 'Returns matching synthetic key');
+    const other = slot.startsWith('gemini') ? 'openai-2.5' : 'gemini';
+    assert.equal(await resolveUserApiKey(auth.uid, other), undefined);
+  });
+  test(`missing ${slot} slot for ${model} fails before provider fetch`, async t => {
+    const mock = setup(t, slot, false);
+    mock.mockFetch(() => { throw new Error('No network allowed'); });
+    assert.equal(await resolveUserApiKey(auth.uid, model), undefined);
+    await assert.rejects(() => mock.run({ model, background: 'auto' }), { code: 'failed-precondition' });
+    assert.equal(mock.calls.length, 0);
+  });
+}
+test('guest user-key callable rejects unauthenticated before accessing keys or network', async () => {
+  await assert.rejects(() => generateWithUserKey.run({ data: {} } as any), { code: 'unauthenticated' });
+});

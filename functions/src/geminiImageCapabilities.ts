@@ -36,8 +36,8 @@ export async function generateTransparentGeminiImage(ai: any, input: {
     model: input.model,
     input: interactionInputFromParts(input.parts),
     ...(input.systemPrompt?.trim() ? { system_instruction: input.systemPrompt.trim() } : {}),
-    response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: input.aspectRatio, image_size: normalizeGeminiImageSize(input.imageSize) },
-  });
+    response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: nearestGeminiAspectRatio(input.aspectRatio), image_size: normalizeGeminiImageSize(input.imageSize) },
+  }, { headers: { 'Api-Revision': '2026-05-20' }, timeout: 480000, maxRetries: 0 });
   const outputs = response.outputs || response.steps?.flatMap((step: any) => step.content || []) || [];
   const image = response.output_image || outputs.find((output: any) => output.type === 'image');
   if (!image?.data || (image.mime_type && image.mime_type !== 'image/png')) throw new Error('Missing PNG image.');
@@ -49,7 +49,15 @@ export async function generateNanoBanana3Image(ai: any, input: {
   parts: any[]; aspectRatio: string; imageSize?: unknown; background?: string; systemPrompt?: string;
 }): Promise<{ response: any; modelId: string }> {
   if (input.background === 'transparent' || input.background === 'opaque') {
-    return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
+    try {
+      return { response: await generateTransparentGeminiImage(ai, { ...input, background: input.background, model: NANO_BANANA_3_MODEL }), modelId: NANO_BANANA_3_MODEL };
+    } catch (error) {
+      if (input.background === 'transparent') throw error;
+      const response = await ai.models.generateContent({ model: NANO_BANANA_3_MODEL, contents: [{ role: 'user', parts: input.parts }],
+        config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio: nearestGeminiAspectRatio(input.aspectRatio), imageSize: normalizeGeminiImageSize(input.imageSize) },
+          ...(input.systemPrompt?.trim() ? { systemInstruction: input.systemPrompt.trim() } : {}) } });
+      return { response, modelId: NANO_BANANA_3_MODEL };
+    }
   }
   const candidates = [NANO_BANANA_3_MODEL, 'gemini-nano-banana-2.1', 'gemini-3-pro-image'];
   for (const [index, model] of candidates.entries()) {
