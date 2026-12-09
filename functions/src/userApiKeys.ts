@@ -164,7 +164,9 @@ function providerStatusError(provider: 'gemini' | 'openrouter', error: unknown):
     message = 'Google cannot use this Gemini key or project for image generation. Check your project billing, location eligibility and model access.';
   } else if (status === 403 || (status === 400 && providerCode === 'PERMISSION_DENIED')) {
     code = 'permission-denied';
-    message = `${name} denied access to this image request. Check your project permissions and model access.`;
+    message = provider === 'openrouter'
+      ? 'OpenRouter blocked this image request due to access or content moderation restrictions. Check model access or try a different prompt or image.'
+      : `${name} denied access to this image request. Check your project permissions and model access.`;
   } else if (status === 404 || (status === 400 && providerCode === 'NOT_FOUND')) {
     code = 'failed-precondition';
     message = provider === 'gemini'
@@ -269,6 +271,18 @@ export const generateWithUserKey = onCall(options, async request => {
     throw new HttpsError('invalid-argument', 'Unsupported model.');
   }
   if (!['generate', 'refine', 'style', 'models'].includes(action)) throw new HttpsError('invalid-argument', 'Unsupported operation.');
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    throw new HttpsError('invalid-argument', 'Invalid generation settings.');
+  }
+  if (config.aspectRatio !== undefined) {
+    const ratio = config.aspectRatio;
+    const dimensions = typeof ratio === 'string' && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
+      ? ratio.split(':').map(Number) : [];
+    if (dimensions.length !== 2 || !dimensions.every(value => Number.isFinite(value) && value > 0)
+      || !Number.isFinite(dimensions[0] / dimensions[1]) || dimensions[0] / dimensions[1] <= 0) {
+      throw new HttpsError('invalid-argument', 'Use a valid positive width:height aspect ratio.');
+    }
+  }
   if (action === 'refine' && (typeof prompt !== 'string' || !prompt.trim())) {
     throw new HttpsError('invalid-argument', 'Enter the change you want to make before refining.');
   }

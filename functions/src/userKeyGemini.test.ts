@@ -121,6 +121,49 @@ test('user-key SDK Interactions uses v1beta, revision, explicit background and n
   assert.equal(mock.calls.length, 1);
 });
 
+for (const background of ['auto', 'opaque', 'transparent']) {
+  test(`callable rejects non-string and malformed aspect ratios before ${background} provider requests`, async t => {
+    const mock = setup(t);
+    t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => { throw new Error('Invalid ratio must not reach key lookup'); });
+    mock.mockFetch(() => { throw new Error('Invalid ratio must not reach a provider'); });
+    for (const aspectRatio of [16, {}, ['16:9'], null, false, '', 'wide', '1:2:3', '0:1', '1:0', '-1:2', '1:Infinity', '16:9\n', `${'9'.repeat(400)}:1`]) {
+      await assert.rejects(() => mock.run({ background, config: { aspectRatio } }), (error: any) => {
+        assert.equal(error.code, 'invalid-argument');
+        assert.equal(error.message, 'Use a valid positive width:height aspect ratio.');
+        assert.equal(error.details, undefined);
+        return true;
+      });
+    }
+    assert.equal(mock.calls.length, 0);
+    assert.equal(mock.logs.length, 0, 'Local validation never logs untrusted ratio values');
+  });
+  for (const aspectRatio of ['7:5', '3:1', '1.5:1', undefined]) {
+    test(`callable preserves nearest mapping for ${aspectRatio ?? 'default'} ratio with ${background} background`, async t => {
+      const mock = setup(t);
+      mock.mockFetch(call => {
+        const expected = nearestGeminiAspectRatio(aspectRatio ?? '1:1');
+        if (background === 'auto') {
+          assert.equal(call.body.generationConfig.imageConfig.aspectRatio, expected);
+          return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image, mimeType: 'image/png' } }] } }] });
+        }
+        assert.equal(call.body.response_format.aspect_ratio, expected);
+        return Response.json({ outputs: [{ type: 'image', data: image, mime_type: 'image/png' }] });
+      });
+      assert.equal((await mock.run({ background, config: { aspectRatio } })).base64Data, image);
+      assert.equal(mock.calls.length, 1);
+    });
+  }
+}
+
+test('callable rejects malformed settings containers before ratio normalization', async t => {
+  const mock = setup(t);
+  mock.mockFetch(() => { throw new Error('Invalid settings must not reach a provider'); });
+  for (const config of [null, [], '16:9', 16]) {
+    await assert.rejects(() => mock.run({ config }), { code: 'invalid-argument', message: 'Invalid generation settings.' });
+  }
+  assert.equal(mock.calls.length, 0);
+});
+
 test('opaque Interactions 400 falls back to NB3 generateContent on the same saved key', async t => {
   const mock = setup(t);
   mock.mockFetch(call => {
@@ -355,6 +398,10 @@ for (const action of ['models', 'generate']) {
       await assert.rejects(() => mock.run({ model: 'openrouter:synthetic/image', action, background: 'auto' }),
         (error: any) => {
           if (status === 402) assert.match(error.message, /OpenRouter balance and billing/);
+          if (status === 403) {
+            assert.match(error.message, /access or content moderation restrictions/);
+            assert.match(error.message, /different prompt or image/);
+          }
           return assertSafe(error, mock.logs, status, code, undefined, 'openrouter');
         });
     });
