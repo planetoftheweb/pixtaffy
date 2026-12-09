@@ -296,8 +296,10 @@ export const billingService = {
   },
 };
 
-export function getCreativeActionMillicredits(kind: string, params: { layerCount: number; imageSize: string }): number {
-  if (kind !== 'split_layers' || !Number.isInteger(params.layerCount) || params.layerCount < 3 || params.layerCount > 6
-    || !['1K', '2K'].includes(params.imageSize)) throw new Error('Choose 3 to 6 layers at 1K or 2K.');
-  return params.layerCount * getSiteFundedMillicredits('gemini-nano-banana-3', params.imageSize)!;
+export function getCreativeActionMillicredits(kind: string, params: { layerCount?: number; imageSize: string }) {
+  if (!params || !['split_layers', 'edit_object', 'cutout', 'upscale'].includes(kind)
+    || !(kind === 'upscale' ? ['2K', '4K'] : ['1K', '2K']).includes(params.imageSize)
+    || (kind === 'split_layers' && (!Number.isInteger(params.layerCount) || params.layerCount! < 3 || params.layerCount! > 6))) throw new Error('Invalid creative action settings.');
+  const count = kind === 'split_layers' ? params.layerCount! : 1;
+  return count * getSiteFundedMillicredits('gemini-nano-banana-3', params.imageSize)!;
 }

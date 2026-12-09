@@ -91,6 +91,8 @@ export interface GenerationHistoryItem extends GeneratedImage {
 export type VersionType = 'generation' | 'refinement' | 'layers';
 
 export interface GenerationVersion {
+  hasAlpha?: boolean;
+  editMetadata?: { action: string; target?: string; hex?: string; font?: string };
   layers?: GenerationLayerSet;
   id: string;
   number: number;
@@ -507,15 +509,16 @@ export interface Team {
 // Deprecated: CatalogItem is no longer needed as resources are self-contained
 // export interface CatalogItem { ... }
 
-export type CreativeActionKind = 'split_layers';
+export type CreativeActionKind = 'split_layers' | 'edit_object' | 'cutout' | 'upscale';
 export type CreativeActionRoute = 'credits' | 'key';
 export interface CreativeActionRequest {
   kind: CreativeActionKind; route: CreativeActionRoute; idempotencyKey: string; generationId: string; versionId: string;
   source: { base64Data: string; mimeType: string };
-  params: { layerCount: number; imageSize: '1K' | '2K' };
+  params: { layerCount?: number; imageSize: '1K' | '2K' | '4K'; prompt?: string; mask?: { base64Data: string; mimeType: string }; alignment?: 'centered' | 'canvas'; action?: string; target?: string; hex?: string; font?: string };
+  references?: { base64Data: string; mimeType: string }[];
 }
 export interface CreativeActionOutput {
-  index: number; imageUrl: string; storagePath: string; width: number; height: number; mimeType: 'image/png';
+  index: number; imageUrl: string; storagePath: string; width: number; height: number; mimeType: 'image/png'; hasAlpha?: boolean;
 }
 export interface CreativeActionResult {
   kind: CreativeActionKind; modelId: 'gemini-nano-banana-3'; outputs: CreativeActionOutput[];

@@ -43,7 +43,8 @@ export const getGenerationExportVersions = (
   generation: Generation
 ): GenerationVersion[] => {
   const generatedMarks = generation.versions.filter((version) => version.type === "generation");
-  return generatedMarks.length > 0 ? generatedMarks : [getLatestVersion(generation)];
+  const creativeMarks = generation.versions.filter(version => !!version.editMetadata);
+  return generatedMarks.length > 0 ? [...generatedMarks, ...creativeMarks] : [getLatestVersion(generation)];
 };
 
 export const countGenerationExportItems = (generations: Generation[]): number =>

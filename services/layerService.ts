@@ -62,3 +62,21 @@ export function undoLayerVersion(generation: Generation, versionId: string): Gen
   const versions = generation.versions.filter(v => v.id !== versionId);
   return { ...generation, versions, currentVersionIndex: Math.max(0, versions.findIndex(v => v.id === version.parentVersionId)) };
 }
+
+export function applyEditResult(generation: Generation, sourceId: string, output: import('../types').CreativeActionOutput,
+  metadata: NonNullable<import('../types').GenerationVersion['editMetadata']>, id = crypto.randomUUID()): Generation {
+  const source = generation.versions.find(v => v.id === sourceId);
+  if (!source) throw new Error('The source version is unavailable.');
+  const version: import('../types').GenerationVersion = { id, number: Math.max(...generation.versions.map(v => v.number)) + 1,
+    label: metadata.action === 'upscale' ? 'Upscaled' : metadata.action === 'cutout' ? 'Cutout' : 'Edit', timestamp: Date.now(), type: 'refinement',
+    imageData: '', imageUrl: output.imageUrl, imageStoragePath: output.storagePath, mimeType: output.mimeType,
+    aspectRatio: `${output.width}:${output.height}`, parentVersionId: sourceId, modelId: 'gemini-nano-banana-3',
+    hasAlpha: output.hasAlpha === true, editMetadata: { ...metadata } };
+  return { ...generation, versions: [...generation.versions, version], currentVersionIndex: generation.versions.length };
+}
+export function undoEditVersion(generation: Generation, versionId: string): Generation {
+  const version = generation.versions.find(v => v.id === versionId);
+  if (!version?.editMetadata) return undoLayerVersion(generation, versionId);
+  const versions = generation.versions.filter(v => v.id !== versionId);
+  return { ...generation, versions, currentVersionIndex: Math.max(0, versions.findIndex(v => v.id === version.parentVersionId)) };
+}

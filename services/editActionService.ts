@@ -25,3 +25,6 @@ export function buildObjectEditPrompt(target: EditTarget, edit: ObjectEdit): str
   }
   return `Target: ${selection}. ${instruction}. Preserve everything outside the target, including composition, dimensions and colors.`;
 }
+
+export const creativeActionPriceLabel = (route: 'credits' | 'key' | null, size: '1K' | '2K' | '4K') =>
+  route === 'key' ? (size === '1K' ? '$0.0336' : size === '2K' ? '$0.0504' : '$0.113') : `${size === '4K' ? 3 : 2} credits`;

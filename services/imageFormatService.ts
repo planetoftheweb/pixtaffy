@@ -1,3 +1,4 @@
+import { getCachedImageBlob } from './imageCache';
 import { Generation, GenerationVersion } from "../types";
 import { getLatestVersion } from "./historyService";
 import { buildExportFilename } from "./versionUtils";
@@ -164,6 +165,13 @@ export const buildVersionBlob = async (
   }
 
   const nativeMime = version.mimeType || "image/webp";
+  if (version.hasAlpha && !['image/png', 'image/webp'].includes(nativeMime)) throw new Error('Transparent versions require PNG or WebP.');
+  if (version.hasAlpha && nativeMime === 'image/png' && format === 'png') {
+    const memory = getBlobFromImageSource({ imageUrl: version.imageUrl, base64Data: version.imageData, mimeType: nativeMime });
+    const response = memory ? null : await fetch(version.imageUrl);
+    if (response && !response.ok) throw new Error('The transparent PNG could not be downloaded.');
+    return { blob: memory || await response!.blob(), mimeType: 'image/png', extension: 'png' };
+  }
 
   if (format === "original") {
     const blob = getBlobFromImageSource({
@@ -218,7 +226,12 @@ export const buildVersionDownload = async (
   version: GenerationVersion,
   format: DownloadFormat
 ): Promise<DownloadPayload> => {
-  const { blob, mimeType, extension } = await buildVersionBlob(version, format);
+  const cached = !version.imageData ? await getCachedImageBlob(generation.id, version.id) : null;
+  const localUrl = cached ? URL.createObjectURL(cached) : null;
+  let result: Awaited<ReturnType<typeof buildVersionBlob>>;
+  try { result = await buildVersionBlob(localUrl ? { ...version, imageUrl: localUrl } : version, format); }
+  finally { if (localUrl) URL.revokeObjectURL(localUrl); }
+  const { blob, mimeType, extension } = result;
   const filename = buildExportFilename(
     generation.config.prompt,
     version.number,
@@ -259,7 +272,7 @@ export const singleDownloadOptions = (
     ];
   }
   return [
-    { id: "png", label: "PNG" },
+    { id: "png", label: version.hasAlpha ? "PNG (transparent)" : "PNG" },
     { id: "webp", label: "WebP", description: "Smaller file" },
   ];
 };

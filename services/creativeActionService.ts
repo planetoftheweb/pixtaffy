@@ -31,7 +31,7 @@ export async function prepareCreativeSource(blob: Blob) {
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const data = canvas.toDataURL('image/png').split(',')[1];
     if (data.length > 7_500_000) throw new Error('Image too large. Try a smaller image.');
-    return { source: { base64Data: data, mimeType: 'image/png' }, width: image.width, height: image.height,
+    return { source: { base64Data: data, mimeType: 'image/png' }, width: image.width, height: image.height, baseWidth: canvas.width, baseHeight: canvas.height,
       imageSize: (Math.max(image.width, image.height) <= 1280 ? '1K' : '2K') as '1K' | '2K' };
   } finally { image.close(); }
 }

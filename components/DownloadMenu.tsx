@@ -1,3 +1,7 @@
+import { UpscaleMenu } from './UpscaleMenu';
+import type { CreativeActionRoute } from '../types';
+import type { CreativeResultHandler } from './EditPanel';
+import { runCreativeAction } from '../services/creativeActionService';
 import { FOCUS_RING } from '../utils/focusRing';
 import { Tip } from './settings/Tip';
 import React, { useRef, useState, useEffect } from "react";
@@ -32,6 +36,9 @@ import type { DocumentExportFormat } from "../services/documentExportService";
 export type DownloadMenuMode = "this-and-all" | "all-only";
 
 interface DownloadMenuProps {
+  creativeRoute?: CreativeActionRoute | null;
+  onCreativeResult?: CreativeResultHandler;
+  execute?: typeof runCreativeAction;
   mode: DownloadMenuMode;
   currentGeneration?: Generation | null;
   allGenerations?: Generation[];
@@ -66,6 +73,7 @@ interface DownloadMenuProps {
 
 export const DownloadMenu: React.FC<DownloadMenuProps> = ({
   mode,
+  creativeRoute = null, onCreativeResult, execute = runCreativeAction,
   currentGeneration,
   allGenerations,
   allLabel,
@@ -253,6 +261,8 @@ export const DownloadMenu: React.FC<DownloadMenuProps> = ({
               ))}
             </div>
           )}
+
+          {canThis && currentGeneration && <UpscaleMenu currentGeneration={currentGeneration} creativeRoute={creativeRoute} onCreativeResult={onCreativeResult} execute={execute} />}
 
           {canThis && canAll && (
             <div

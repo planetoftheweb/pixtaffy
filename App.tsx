@@ -1,3 +1,5 @@
+import type { CreativeResultHandler } from './components/EditPanel';
+import { cacheImageBlob } from './services/imageCache';
 import type { GenerationLayerSet } from './types';
 import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './utils/geminiImageCapabilities';
 import { normalizeLegacyModelId, normalizeLegacyOpenRouterModels } from './utils/legacyModelNormalizer';
@@ -83,7 +85,7 @@ import {
 } from './services/timeEstimationService';
 import { detectLikelyCanvasPadding } from './services/recomposeQualityService';
 import { toMarkLabel } from './services/versionUtils';
-import { applyLayerSet, undoLayerVersion } from './services/layerService';
+import { applyEditResult, undoEditVersion, applyLayerSet, undoLayerVersion } from './services/layerService';
 import { cacheBlobByKey, layerCacheKey, getLayerBlob, buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob } from './services/imageCache';
 import { fetchProfileThumbnailDataUrl } from './services/imageService';
 import { friendlyAiAssistError } from './services/aiAssistGuard';
@@ -2899,7 +2901,8 @@ const App: React.FC = () => {
       const current = currentGenerationRef.current;
       if (!pending || current?.id !== pending.generationId) return;
       event.preventDefault();
-      const next = undoLayerVersion(current, pending.versionId);
+      const next = current.versions.find(v => v.id === pending.versionId)?.type === 'layers'
+        ? undoLayerVersion(current, pending.versionId) : undoEditVersion(current, pending.versionId);
       layerUndoRef.current = null;
       currentGenerationRef.current = next; setCurrentGeneration(next);
       historyRef.current = historyRef.current.map(g => g.id === next.id ? next : g); setHistory(historyRef.current);
@@ -2921,6 +2924,21 @@ const App: React.FC = () => {
     historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g);
     setHistory(historyRef.current);
     if (currentGenerationRef.current?.id === generationId) { setCurrentGeneration(next); currentGenerationRef.current = next; }
+    await historyService.updateGeneration(user, next);
+  };
+
+  const handleCreativeResult: CreativeResultHandler = async (generationId, versionId, result, metadata) => {
+    const source = currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : historyRef.current.find(g => g.id === generationId);
+    if (!source || result.outputs.length !== 1) throw new Error('The source or result is unavailable.');
+    if (typeof result.balanceMilliCredits === 'number') setBillingState(current => current ? { ...current, balanceMilliCredits: result.balanceMilliCredits!, balanceCredits: result.balanceMilliCredits! / 1000 } : current);
+    const next = applyEditResult(source, versionId, result.outputs[0], metadata);
+    const selected = next.versions[next.currentVersionIndex];
+    const response = await fetch(selected.imageUrl);
+    if (!response.ok) throw new Error('The result could not be downloaded.');
+    await cacheImageBlob(generationId, selected.id, await response.blob());
+    layerUndoRef.current = { generationId, versionId: selected.id };
+    historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g); setHistory(historyRef.current);
+    if (currentGenerationRef.current?.id === generationId) { currentGenerationRef.current = next; setCurrentGeneration(next); }
     await historyService.updateGeneration(user, next);
   };
 
@@ -5001,6 +5019,7 @@ const App: React.FC = () => {
             {(currentGeneration || hasRunningGenerationJobs || history.length === 0) && (
               <ImageDisplay
                 creativeRoute={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null}
+                onCreativeResult={handleCreativeResult}
                 onLayersChange={handleLayersChange}
                 generation={currentGeneration}
                 onRefine={handleRefine}

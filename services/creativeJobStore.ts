@@ -11,9 +11,9 @@ const publish = (key: string, job: CreativeJob) => { jobs.set(key, job); listene
 export const creativeJobStore = {
   get: (key: string): CreativeJob => jobs.get(key) || idle,
   subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
-  begin(key: string, retry = false): CreativeJob {
+  begin(key: string, retry = false, kind = 'layers'): CreativeJob {
     const previous = this.get(key);
-    const idempotencyKey = retry && previous.retryable ? previous.idempotencyKey : `layers-${crypto.randomUUID()}`;
+    const idempotencyKey = retry && previous.retryable ? previous.idempotencyKey : `${kind}-${crypto.randomUUID()}`;
     return publish(key, { state: 'running', idempotencyKey, startedAt: Date.now(), elapsedSeconds: 0 });
   },
   set(key: string, patch: Partial<CreativeJob>) { return publish(key, { ...this.get(key), ...patch }); },

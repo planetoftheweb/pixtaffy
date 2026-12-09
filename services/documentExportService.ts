@@ -85,11 +85,15 @@ const rasterizeVersion = async (
 
   // Documents use a white page, so flatten transparency consistently before
   // JPEG encoding instead of allowing transparent areas to render black.
-  context.fillStyle = "#ffffff";
-  context.fillRect(0, 0, width, height);
+  if (!version.hasAlpha) {
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+  }
   context.drawImage(image, 0, 0, width, height);
 
-  const jpeg = await canvasToJpegBlob(canvas);
+  const jpeg = version.hasAlpha ? (source.type === 'image/png' ? source : await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('PNG encoding failed.')), 'image/png');
+  })) : await canvasToJpegBlob(canvas);
   return {
     dataUrl: await blobToDataUrl(jpeg),
     width,
@@ -186,7 +190,7 @@ const buildPdf = async (items: RasterExportItem[]): Promise<Blob> => {
     const frame = containRect(item.width, item.height, pageWidth, pageHeight);
     pdf.addImage(
       item.dataUrl,
-      "JPEG",
+      item.dataUrl.startsWith("data:image/png") ? "PNG" : "JPEG",
       frame.x,
       frame.y,
       frame.width,

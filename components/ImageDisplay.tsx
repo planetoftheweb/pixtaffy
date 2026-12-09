@@ -1,3 +1,4 @@
+import { EditPanel, type CreativeResultHandler } from './EditPanel';
 import { LayersPanel } from './LayersPanel';
 import type { CreativeActionRoute, GenerationLayerSet } from '../types';
 import { FOCUS_RING } from '../utils/focusRing';
@@ -40,6 +41,7 @@ export interface ImageDisplayComparisonState {
 
 interface ImageDisplayProps {
   creativeRoute?: CreativeActionRoute | null;
+  onCreativeResult?: CreativeResultHandler;
   onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet) => void | Promise<void>;
   generation: Generation | null;
   onRefine: (refinementText: string) => void;
@@ -156,6 +158,7 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   toolbarCollapsed = false,
   onOpenBuildStudio,
   creativeRoute = null,
+  onCreativeResult,
   onLayersChange,
 }) => {
   const [layersOpen, setLayersOpen] = useState(false);
@@ -406,12 +409,11 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
     const current = refinePanelOffsetRef.current;
     const naturalLeft = rect.left - current.x;
     const naturalTop = rect.top - current.y;
-    const preview = mainPreviewGroupRef.current?.getBoundingClientRect();
     const edge = 8;
-    const boundaryLeft = Math.max(edge, preview?.left ?? edge);
-    const boundaryRight = Math.min(window.innerWidth - edge, preview?.right ?? window.innerWidth - edge);
-    const boundaryTop = Math.max(edge, preview?.top ?? edge);
-    const boundaryBottom = Math.min(window.innerHeight - edge, preview?.bottom ?? window.innerHeight - edge);
+    const boundaryLeft = edge;
+    const boundaryRight = window.innerWidth - edge;
+    const boundaryTop = edge;
+    const boundaryBottom = window.innerHeight - edge;
     const minX = boundaryLeft - naturalLeft;
     const maxX = boundaryRight - rect.width - naturalLeft;
     const minY = boundaryTop - naturalTop;
@@ -2467,7 +2469,7 @@ ${version.svgCode}
               <img
                 src={renderImageSrc || version.imageUrl}
                 alt="Generated Output"
-                style={{ maxHeight: previewMaxHeight }}
+                style={{ maxHeight: previewMaxHeight, ...(version.hasAlpha ? { backgroundColor: '#e2e8f0', backgroundImage: 'conic-gradient(#94a3b8 25%, transparent 0 50%, #94a3b8 0 75%, transparent 0)', backgroundSize: '20px 20px' } : {}) }}
                 className="max-w-full object-contain block rounded-lg transition-[max-height] duration-300"
                 onError={handleImageError}
               />
@@ -2801,7 +2803,7 @@ ${version.svgCode}
                 two-up view, and their absolute position was overlapping the
                 slider's own Close / Swap / Side-by-side controls. */}
             <div
-              className={`absolute top-4 right-4 flex flex-wrap justify-end items-center gap-2 lg:gap-3 max-w-[calc(100%-2rem)] transition-opacity group-data-[dragging=true]:!opacity-0 group-data-[dragging=true]:!pointer-events-none ${
+              className={`absolute top-4 right-4 z-40 flex flex-wrap justify-end items-center gap-2 lg:gap-3 max-w-[calc(100%-2rem)] transition-opacity group-data-[dragging=true]:!opacity-0 group-data-[dragging=true]:!pointer-events-none ${
                 isComparing
                   ? 'opacity-0 pointer-events-none'
                   : 'opacity-100 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:hover)]:group-data-[idle=true]:!opacity-0 [@media(hover:hover)]:group-data-[idle=true]:!pointer-events-none'
@@ -2814,38 +2816,29 @@ ${version.svgCode}
                   Active state (panel open) highlights teal, matching
                   Compare. */}
               <div className="relative">
-                <ActionButton
-                  onClick={() => setIsRefinePanelOpen((p) => !p)}
-                  description={isRefinePanelOpen ? 'Hide refine & recompose panel' : 'Show refine & recompose panel'}
-                  tooltip={aiBusySource === 'refine' ? 'AI is working…' : isRefinePanelOpen ? 'Hide refine' : 'Refine'}
-                  variant={aiBusySource === 'refine' ? 'busy' : 'default'}
-                  className={aiBusySource !== 'refine' && isRefinePanelOpen ? 'text-brand-teal' : undefined}
-                >
+                <button type="button" onClick={() => setIsRefinePanelOpen(p => !p)}
+                  aria-label={isRefinePanelOpen ? 'Hide Edit panel' : 'Show Edit panel'} aria-expanded={isRefinePanelOpen} aria-controls="image-edit-panel"
+                  className={`relative min-h-11 min-w-11 p-2.5 lg:p-3 rounded-xl border border-gray-300/80 dark:border-white/15 bg-white/90 dark:bg-[#1f252d]/90 shadow-lg hover:bg-brand-teal hover:text-[#0d1117] ${isRefinePanelOpen ? 'text-brand-teal' : 'text-slate-800 dark:text-slate-200'} ${FOCUS_RING}`}>
                   <Wand2 size={18} />
-                </ActionButton>
-                {isRefinePanelOpen && (
+                  <Tip title="Edit image" text="Whole image keeps your refine model. Select or describe an object to edit it with Nano Banana 3." side="top" />
+                </button>
+                {isRefinePanelOpen && createPortal(
                   <>
-                    {/* Outside-click backdrop closes the popover. Same
-                        z-10 + z-30 pairing the Copy menu uses so click
-                        events on the popover still register. */}
+                    {/* Portal keeps the panel and backdrop outside toolbar stacking. */}
                     <div
-                      className="fixed inset-0 z-10"
+                      className="fixed inset-0 z-[130] bg-black/20"
                       onClick={() => setIsRefinePanelOpen(false)}
                     />
                     <div
-                      ref={refinePanelRef}
+                      id="image-edit-panel" ref={refinePanelRef}
                       role="dialog"
-                      aria-label="Refine and recompose"
-                      // Anchored to the right edge of the wand button so
-                      // the popover hangs down and extends leftward into
-                      // the image area (the wand button lives near the
-                      // left of the action bar; this direction has the
-                      // most room). Width is capped to the viewport so
-                      // narrow screens don't push the panel off-canvas.
-                      className="absolute top-full right-0 mt-2 z-30 w-[40rem] max-w-[calc(100vw-2rem)] bg-white/95 dark:bg-[#161b22]/95 backdrop-blur-xl border border-gray-200 dark:border-[#30363d] p-2 rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-black/50"
+                      aria-label="Edit and recompose"
+                      className="fixed right-4 bottom-4 sm:top-4 sm:bottom-auto z-[131] w-[40rem] max-h-[85dvh] overflow-y-auto max-w-[calc(100vw-2rem)] bg-white dark:bg-[#161b22] border border-gray-200 dark:border-[#30363d] p-2 rounded-2xl shadow-xl shadow-slate-200/50 dark:shadow-black/50"
                       style={{ transform: `translate(${refinePanelOffset.x}px, ${refinePanelOffset.y}px)` }}
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {generation && version && <EditPanel generation={generation} version={version} route={creativeRoute} onResult={onCreativeResult}
+                        colors={getColors(generation.config.colorSchemeId)} onClose={() => setIsRefinePanelOpen(false)}>
                       {/* Header with title + close. Matches dismissibility
                           of the prompt-editor modal so the panel can be
                           closed from inside itself as well as via the
@@ -2945,14 +2938,14 @@ ${version.svgCode}
                           Open full editor
                         </button>
                       </div>
-                      <form onSubmit={handleRefineSubmit} className="flex gap-2 items-center">
+                      <form onSubmit={handleRefineSubmit} className="flex flex-wrap sm:flex-nowrap gap-2 items-center">
                         <textarea
                           value={refinementInput}
                           onChange={(e) => setRefinementInput(e.target.value)}
                           onKeyDown={handleInlinePromptKeyDown}
                           placeholder={isSvg ? "Refine this SVG (e.g. 'Add a subtle gradient')…" : "Refine this image (e.g. 'Make the background darker')…"}
                           rows={1}
-                          className="flex-1 h-11 max-h-11 p-3 bg-transparent text-sm leading-snug text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal resize-none overflow-hidden"
+                          className="flex-1 basis-full sm:basis-auto min-w-0 h-11 max-h-11 p-3 bg-transparent text-sm leading-snug text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-teal resize-none overflow-hidden"
                           disabled={refinementControlsLocked}
                         />
                         <span className="relative inline-flex shrink-0">
@@ -3031,8 +3024,9 @@ ${version.svgCode}
                         {applyRefinementDisabled && <span id={`${disabledTipId}-apply`} className="sr-only">{applyRefinementTip}</span>}
                         </span>
                       </form>
+                      </EditPanel>}
                     </div>
-                  </>
+                  </>, document.body
                 )}
               </div>
 
@@ -3224,6 +3218,7 @@ ${version.svgCode}
 
               {/* Unified Download menu (this + all) */}
               <DownloadMenu
+                creativeRoute={creativeRoute} onCreativeResult={onCreativeResult}
                 mode="this-and-all"
                 currentGeneration={generation}
                 // In the main tile viewer, "Download all" should scope to the
@@ -3556,6 +3551,7 @@ ${version.svgCode}
             // surrounded by black — the bug this fixes.
             <img
               src={renderImageSrc || version.imageUrl}
+              style={version.hasAlpha ? { backgroundColor: '#e2e8f0', backgroundImage: 'conic-gradient(#94a3b8 25%, transparent 0 50%, #94a3b8 0 75%, transparent 0)', backgroundSize: '20px 20px' } : undefined}
               alt="Generated output (fullscreen)"
               className="w-screen h-screen object-contain block"
               draggable={false}

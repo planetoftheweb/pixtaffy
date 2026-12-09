@@ -162,10 +162,11 @@ export const AI_ASSIST_MILLICREDITS: Record<AiAssistAction, number> = {
   brand_guidelines_pdf: 500,
 };
 
-export function creativePrice(kind: string, params: { layerCount: number; imageSize: string }) {
-  if (kind !== 'split_layers' || !Number.isInteger(params.layerCount) || params.layerCount < 3 || params.layerCount > 6
-    || !['1K', '2K'].includes(params.imageSize)) throw new Error('Invalid layer settings.');
-  // Inference: Google bills each returned layer as an image. Charge the requested count.
+export function creativePrice(kind: string, params: { layerCount?: number; imageSize: string }) {
+  if (!params || !['split_layers', 'edit_object', 'cutout', 'upscale'].includes(kind)
+    || !(kind === 'upscale' ? ['2K', '4K'] : ['1K', '2K']).includes(params.imageSize)
+    || (kind === 'split_layers' && (!Number.isInteger(params.layerCount) || params.layerCount! < 3 || params.layerCount! > 6))) throw new Error('Invalid creative action settings.');
+  const count = kind === 'split_layers' ? params.layerCount! : 1;
   const image = getPaidModelPrice('gemini-nano-banana-3', params)!;
-  return { milliCredits: params.layerCount * image.milliCredits, costCeilingUsd: params.layerCount * image.costCeilingUsd };
+  return { milliCredits: count * image.milliCredits, costCeilingUsd: count * image.costCeilingUsd };
 }

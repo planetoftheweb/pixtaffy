@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { HttpsError } from 'firebase-functions/v2/https';
 import {
-  buildNb3Interaction, parseLayerOutputs, validateCreativeRequest, storeCreativeOutputs,
+  buildNb3Interaction, parseLayerOutputs, parseCreativeOutputs, validateCreativePixels, validateCreativeRequest, storeCreativeOutputs,
   runCreativeAction, creativeDependencies, safeCreativeError, creativeUsageCost, CREATIVE_HTTP_OPTIONS,
   creativeActionWithCredits, creativeActionWithUserKey, type CreativeActionRequest,
 } from './creativeActions';
@@ -307,7 +307,7 @@ test('callables deliberately configure memory, timeout, secrets and credits App 
   const credits = (creativeActionWithCredits as any).__endpoint, key = (creativeActionWithUserKey as any).__endpoint;
   assert.equal(credits.timeoutSeconds, 540); assert.equal(key.timeoutSeconds, 540);
   assert.equal(credits.availableMemoryMb, 2048); assert.equal(key.availableMemoryMb, 2048);
-  assert.equal((credits.secretEnvironmentVariables || []).length, 0);
+  assert.ok(credits.secretEnvironmentVariables.some((s: any) => s.key === 'OPENROUTER_API_KEY'));
   assert.ok(key.secretEnvironmentVariables.some((s: any) => s.key === 'USER_API_KEYS_ENCRYPTION_KEY'));
 });
 
@@ -375,4 +375,141 @@ test('Storage claim read is generation-pinned, writes and deletes use conditiona
   assert.equal(await deleteExpiredPaidDeliveries(1000000000), 0);
   file.getMetadata = async () => [{ generation: '7', metadata: { createdAt: '1', creativeClaim: 'false' } }];
   assert.equal(await deleteExpiredPaidDeliveries(1000000000), 1);
+});
+
+// Contract: https://aistudio.google.com/docs/image-generation#hard-mask-editing
+// Contract: https://aistudio.google.com/docs/image-generation#direct-upsampling
+async function editSetup(route: 'key' | 'credits' = 'key') {
+  const state = await setup(); state.req.data.route = route;
+  state.req.data.kind = 'edit_object'; state.req.data.params = { imageSize: '1K', prompt: 'Recolor the cup to #ABCDEF.' };
+  state.output.steps[1].content = state.output.steps[1].content.slice(0, 1);
+  state.deps.generate = async (_key: string, wire: any) => { state.events.push('provider'); assert.equal(wire.model, 'gemini-nano-banana-3'); return state.output; };
+  state.deps.openRouterKey = () => 'synthetic';
+  state.deps.generateCredit = async (wire: any) => { state.events.push('provider'); assert.equal(wire.modelSlug, 'google/gemini-nano-banana-3'); assert.equal(wire.inputReferences.length, 1); return { base64Data: state.output.steps[1].content[0].data, mimeType: 'image/png', actualCostUsd: 0.04 } as any; };
+  state.deps.reserveCredits = async (opts: any) => { state.events.push('reserve'); assert.equal(opts.milliCredits, 2000); return { reservationId: 'reservation', balanceMilliCredits: 10000 } as any; };
+  state.deps.reserveSpendCapacity = async () => { state.events.push('hold'); };
+  state.deps.releaseSpendCapacity = async () => { state.events.push('unhold'); };
+  state.deps.recordSpendWithRetry = async () => { state.events.push('spend'); return true; };
+  return state;
+}
+test('all new kinds preserve the actual SDK request body and request-level v1beta revision', async t => {
+  const base = await input();
+  for (const scenario of ['edit_object', 'brush', 'cutout', 'upscale'] as const) {
+    const kind = scenario === 'brush' ? 'edit_object' : scenario;
+    const req = { ...base, kind, params: { imageSize: '2K' as const, prompt: 'Isolate cup', alignment: 'canvas' as const, ...(scenario === 'brush' ? { mask: base.source } : {}) } };
+    const wire = buildNb3Interaction(req, 16, 9);
+    t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+      const sent = new Request(url, options); assert.match(sent.url, /v1beta\/interactions/); assert.equal(sent.headers.get('Api-Revision'), '2026-05-20');
+      assert.deepEqual(await sent.json(), wire);
+      return new Response(JSON.stringify({ id: 'synthetic', steps: [] }), { headers: { 'Content-Type': 'application/json' } });
+    });
+    await creativeDependencies.generate('synthetic', wire); t.mock.restoreAll();
+  }
+});
+test('brush annotations, cutout placement and direct UPSCALE wires match the documented contract', async () => {
+  const req = await input(); req.kind = 'edit_object'; req.params = { imageSize: '2K', prompt: 'Edit cup', mask: req.source };
+  const wire = buildNb3Interaction(req, 16, 9);
+  assert.equal(wire.input[0].annotations[0].reference_type, 'base_image'); assert.equal(wire.input[1].annotations[0].reference_type, 'mask');
+  assert.equal(wire.generation_config.thinking_level, 'medium');
+  req.kind = 'cutout'; req.params = { imageSize: '2K', prompt: 'Isolate cup', alignment: 'canvas' };
+  assert.equal(buildNb3Interaction(req, 16, 9).response_format.background, 'transparent');
+  assert.match(buildNb3Interaction(req, 16, 9).input[1].text, /original canvas/);
+  req.params.alignment = 'centered'; assert.match(buildNb3Interaction(req, 16, 9).input[1].text, /Center/);
+  req.kind = 'upscale'; req.params = { imageSize: '4K' };
+  const up = buildNb3Interaction(req, 16, 9);
+  assert.deepEqual(up.generation_config, { image_config: { task: 'upscale' } }); assert.equal(up.input.length, 1);
+  assert.equal(up.response_format.image_size, '4K'); assert.equal(up.response_format.aspect_ratio, undefined);
+  assert.equal(up.response_format.mime_type, 'image/png');
+  assert.equal(creativeUsageCost({ usage: { total_thought_tokens: 1000000 } }, 1, '4K', 'upscale'), 0.113);
+});
+test('server validates decoded binary masks, matching dimensions, white selection and source limits before provider', async () => {
+  const req = await input(); req.kind = 'edit_object'; req.params = { imageSize: '1K', prompt: 'cup' };
+  const binary = Buffer.alloc(16 * 9 * 3); binary.fill(255, 0, 12);
+  const mask = await sharp(binary, { raw: { width: 16, height: 9, channels: 3 } }).png().toBuffer();
+  req.params.mask = { mimeType: 'image/png', base64Data: mask.toString('base64') };
+  assert.deepEqual(await validateCreativePixels(req), { width: 16, height: 9 });
+  for (const bad of [await png(15, 9), await png(), Buffer.from('broken')]) {
+    req.params.mask.base64Data = bad.toString('base64'); await assert.rejects(validateCreativePixels(req), { code: 'invalid-argument' });
+  }
+  delete req.params.mask; req.source.base64Data = (await png(2049, 1)).toString('base64'); await assert.rejects(validateCreativePixels(req));
+});
+for (const route of ['key', 'credits'] as const) test(`${route} total inputs count the source and mask at 14 and reject 15`, async () => {
+  const req = await input(); req.kind = 'edit_object'; req.route = route; req.params = { imageSize: '1K', prompt: 'cup' };
+  req.references = Array(13).fill(req.source); validateCreativeRequest(req, route); assert.equal(buildNb3Interaction(req, 16, 9).input.length, 15);
+  req.references.push(req.source); assert.throws(() => validateCreativeRequest(req, route), /14 total input/);
+  req.references.pop(); req.params.mask = req.source; assert.throws(() => validateCreativeRequest(req, route), /14 total input/);
+});
+for (const kind of ['cutout', 'upscale', 'edit_object'] as const) test(`credits rejects specialized ${kind} before claim, hold or provider`, async () => {
+  const { req, deps, events } = await editSetup('credits'); req.data.kind = kind;
+  req.data.params = kind === 'upscale' ? { imageSize: '2K' } : kind === 'cutout' ? { imageSize: '1K', prompt: 'cup', alignment: 'canvas' } : { imageSize: '1K', prompt: 'cup', mask: req.data.source };
+  await assert.rejects(runCreativeAction(req, 'credits', deps), { code: 'failed-precondition' });
+  for (const event of ['reserve', 'hold', 'provider', 'store']) assert.equal(events.includes(event), false);
+});
+test('credit edit reserves, stores under auth uid, commits, and replays without double generation', async () => {
+  const { req, deps, events } = await editSetup('credits'); req.data.uid = 'stranger';
+  const result = await runCreativeAction(req, 'credits', deps); assert.equal(result.kind, 'edit_object');
+  assert.match(result.outputs[0].storagePath, /^users\/caller\/history\/generation-1/);
+  assert.equal(JSON.stringify(result).includes('base64'), false);
+  await runCreativeAction(req, 'credits', deps);
+  assert.equal(events.filter(e => e === 'provider').length, 1); assert.ok(events.includes('commit')); assert.ok(events.includes('spend'));
+});
+for (const problem of ['storage', '400', '429', 'timeout', 'insufficient']) test(`edit ${problem} failure releases money and allows the same id to retry`, async () => {
+  const { req, deps, events } = await editSetup('credits'); const generate = deps.generateCredit, store = deps.store, reserve = deps.reserveCredits;
+  if (problem === 'storage') deps.store = async () => { throw new Error('private'); };
+  else if (problem === 'insufficient') deps.reserveCredits = async () => { throw new HttpsError('resource-exhausted', 'Insufficient credits.'); };
+  else deps.generateCredit = async () => { throw { status: problem === 'timeout' ? 504 : Number(problem) }; };
+  await assert.rejects(runCreativeAction(req, 'credits', deps));
+  if (problem !== 'insufficient') { assert.ok(events.includes('release')); assert.ok(events.includes('unhold')); }
+  deps.generateCredit = generate; deps.store = store; deps.reserveCredits = reserve;
+  await runCreativeAction(req, 'credits', deps);
+});
+test('cutout requires real nonempty alpha and preserves PNG bytes verbatim', async () => {
+  const req = await input(); req.kind = 'cutout'; req.params = { imageSize: '1K', prompt: 'cup', alignment: 'canvas' };
+  const bytes = await png(); const result = await parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: bytes.toString('base64') } }, req, 16, 9);
+  assert.deepEqual(result[0].bytes, bytes); assert.equal((result[0] as any).hasAlpha, true);
+  for (const alpha of [0, 1]) {
+    const opaque = await sharp({ create: { width: 16, height: 9, channels: 4, background: { r: 20, g: 50, b: 80, alpha } } }).png().toBuffer();
+    await assert.rejects(parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: opaque.toString('base64') } }, req, 16, 9));
+  }
+});
+test('mocked masked edit preserves outside pixels and output bytes without client compositing', async () => {
+  const req = await input(); req.kind = 'edit_object'; req.params = { imageSize: '1K', prompt: 'cup', mask: req.source };
+  const base = await sharp(Buffer.from(req.source.base64Data, 'base64')).ensureAlpha().raw().toBuffer();
+  const changed = Buffer.from(base); changed[0] = 250;
+  const output = await sharp(changed, { raw: { width: 16, height: 9, channels: 4 } }).png().toBuffer();
+  const parsed = await parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: output.toString('base64') } }, req, 16, 9);
+  assert.deepEqual(parsed[0].bytes, output);
+  const pixels = await sharp(parsed[0].bytes).raw().toBuffer(); assert.deepEqual(pixels.subarray(4), base.subarray(4));
+});
+
+for (const kind of ['edit_object', 'cutout', 'upscale'] as const) test(`${kind} expired hard-timeout claim recovers using the same id`, async () => {
+  const state = await editSetup('key'); const { req, deps, deliveries, events } = state;
+  req.data.kind = kind;
+  req.data.params = kind === 'upscale' ? { imageSize: '2K' } : { imageSize: '1K', prompt: 'cup', ...(kind === 'cutout' ? { alignment: 'canvas' } : {}) };
+  if (kind === 'upscale') state.output.steps[1].content[0].data = (await png(32, 18)).toString('base64');
+  const validated = validateCreativeRequest(req.data, 'key');
+  deliveries.set(`caller:${req.data.idempotencyKey}`, { fingerprint: createHash('sha256').update(JSON.stringify(validated)).digest('hex'),
+    attemptId: 'old-worker', createdAt: deps.now() - 700000, leaseExpiresAt: deps.now() - 100000, storageGeneration: '1' });
+  await runCreativeAction(req, 'key', deps); await runCreativeAction(req, 'key', deps);
+  assert.equal(events.filter(e => e === 'provider').length, 1);
+});
+for (const size of ['2K', '4K'] as const) test(`upscale ${size} validates exact documented scaled dimensions, preserves PNG bytes and returns only Storage URLs`, async () => {
+  const req = await input(); req.kind = 'upscale'; req.params = { imageSize: size };
+  const factor = size === '2K' ? 2 : 4;
+  const bytes = await png(16 * factor, 16 * factor);
+  const outputs = await parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: bytes.toString('base64') } }, req, 16, 16);
+  assert.deepEqual(outputs[0].bytes, bytes);
+  await assert.rejects(parseCreativeOutputs({ output_image: { mime_type: 'image/png', data: (await png()).toString('base64') } }, req, 16, 16));
+  let options: any;
+  const stored = await storeCreativeOutputs('caller', req, outputs, { name: 'offline', file: () => ({ save: async (_bytes: any, value: any) => { options = value; } }) } as any);
+  assert.equal(options.metadata.contentDisposition, `attachment; filename="pixtaffy-${size}.png"`);
+  assert.equal(stored[0].width, 16 * factor); assert.equal(stored[0].hasAlpha, true); assert.match(stored[0].imageUrl, /^https:/);
+  assert.equal(JSON.stringify(stored).includes('base64'), false);
+});
+test('binary grayscale PNG mask is accepted as well as RGB masks', async () => {
+  const req = await input(); req.kind = 'edit_object';
+  const data = Buffer.alloc(16 * 9); data[0] = 255;
+  const mask = await sharp(data, { raw: { width: 16, height: 9, channels: 1 } }).png().toBuffer();
+  req.params = { imageSize: '1K', prompt: 'cup', mask: { mimeType: 'image/png', base64Data: mask.toString('base64') } };
+  await validateCreativePixels(req);
 });

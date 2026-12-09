@@ -92,6 +92,7 @@ export async function generateOpenRouterImageCore(input: {
 
   let json: any = null;
   let lastError = "request failed";
+  let lastStatus = 0;
   for (const body of attempts) {
     const response = await fetch("https://openrouter.ai/api/v1/images", {
       method: "POST",
@@ -109,10 +110,11 @@ export async function generateOpenRouterImageCore(input: {
       break;
     }
     // Provider text can contain request data or credentials. Return status only.
+    lastStatus = response.status;
     lastError = response.status === 400 ? 'HTTP 400: Unsupported size or image request.' : `HTTP ${response.status}`;
     if (response.status !== 400) break;
   }
-  if (!json) throw new Error(`OpenRouter (${input.modelSlug}): ${lastError}`);
+  if (!json) throw Object.assign(new Error(`OpenRouter (${input.modelSlug}): ${lastError}`), { status: lastStatus });
   const entry = json?.data?.[0];
   if (typeof entry?.b64_json !== "string" || entry.b64_json.length < 100) {
     throw new Error(`OpenRouter (${input.modelSlug}) returned no image data`);
