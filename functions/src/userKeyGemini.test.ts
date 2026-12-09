@@ -155,7 +155,7 @@ for (const background of ['auto', 'opaque', 'transparent']) {
   }
 }
 
-for (const aspectRatio of ['16x9', '16/9', '16_9', '16X9', '16×9', ' 16 : 9 ', '16:9\n']) {
+for (const aspectRatio of ['16x9', '16/9', '16_9', '16X9', '16×9', ' 16 : 9 ', '16:9\n', ' 16 x 9 ', '16 \t/\t 9', '16 _ 9', '16 × 9']) {
   for (const [model, slot, background] of [
     ['gemini', 'gemini', 'auto'],
     ['gemini-nano-banana-3', 'gemini', 'opaque'],
@@ -188,6 +188,24 @@ for (const aspectRatio of ['16x9', '16/9', '16_9', '16X9', '16×9', ' 16 : 9 ', 
       assert.equal(mock.calls.length, 1);
     });
   }
+}
+
+for (const model of ['gemini', 'gemini-nano-banana-3', 'openai-2.5', 'openrouter:google/gemini-nano-banana-3']) {
+  test(`callable rejects whitespace inside ratio dimensions before key lookup for ${model}`, async t => {
+    const mock = setup(t);
+    t.mock.method(require('firebase-admin/firestore'), 'getFirestore', () => { throw new Error('Invalid ratio must not reach key lookup'); });
+    mock.mockFetch(() => { throw new Error('Invalid ratio must not reach a provider'); });
+    for (const aspectRatio of ['4:3 2', '1 6:9', '1\t6x9', '16/9\n2', '1 .5:1', '1. 5:1', '1_6:9']) {
+      await assert.rejects(() => mock.run({ model, background: 'auto', config: { aspectRatio } }), (error: any) => {
+        assert.equal(error.code, 'invalid-argument');
+        assert.equal(error.message, 'Use a valid positive width:height aspect ratio.');
+        assert.equal(error.details, undefined);
+        return true;
+      });
+    }
+    assert.equal(mock.calls.length, 0);
+    assert.equal(mock.logs.length, 0);
+  });
 }
 
 test('callable rejects malformed settings containers before ratio normalization', async t => {

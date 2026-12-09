@@ -286,7 +286,7 @@ export const generateWithUserKey = onCall(options, async request => {
   }
   if (config.aspectRatio !== undefined && config.aspectRatio !== null && config.aspectRatio !== '') {
     const ratio = typeof config.aspectRatio === 'string'
-      ? config.aspectRatio.trim().replace(/\s+/g, '').replace(/_/g, ':').replace(/[xX×]/g, ':').replace(/\//g, ':')
+      ? config.aspectRatio.trim().replace(/[_xX×/]/g, ':').replace(/\s*:\s*/g, ':')
       : config.aspectRatio;
     const dimensions = typeof ratio === 'string' && /^\d+(?:\.\d+)?:\d+(?:\.\d+)?$/.test(ratio)
       ? ratio.split(':').map(Number) : [];
