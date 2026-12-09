@@ -9,7 +9,7 @@ import { HttpsError } from 'firebase-functions/v2/https';
 import * as caps from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { getPaidModelPrice } from './pricing';
-import { validateGenerationReferences } from './paidAi';
+import { assertInputPayloadBudget, validateGenerationReferences } from './paidAi';
 
 const image = { base64Data: 'YQ==', mimeType: 'image/png' };
 const read = (name: string) => readFileSync(resolve(__dirname, `../src/${name}.ts`), 'utf8');
@@ -18,7 +18,7 @@ function evaluate(source: string, globals: Record<string, unknown>) {
   vm.runInNewContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, ...globals });
   return exports;
 }
-const common = { ...caps, HttpsError, normalizeLegacyModelId, validateGenerationReferences, createHash, normalizeOpenAIImageBackground: (v: unknown) => v, onCall: (_o: unknown, handler: unknown) => handler };
+const common = { ...caps, HttpsError, normalizeLegacyModelId, assertInputPayloadBudget, validateGenerationReferences, createHash, normalizeOpenAIImageBackground: (v: unknown) => v, onCall: (_o: unknown, handler: unknown) => handler };
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
 function funded() {
   const calls: any[] = [], reservations: any[] = [], keys: string[] = [], events: string[] = [];
@@ -107,4 +107,24 @@ test('zero brand references retain an OpenRouter edit source and lock-on Gemini 
   }).generateWithUserKey;
   await assert.rejects(handler({ data: { model: caps.NANO_BANANA_3_MODEL, references: [] } }));
   assert.equal(attempts, 1);
+});
+
+
+test('generation aggregate byte boundaries reject before reservations, key lookup or provider', async () => {
+  const part = (length: number) => ({ mimeType: 'image/png', base64Data: 'A'.repeat(length) });
+  const references = Array(14).fill(part(400_000));
+  assert.equal(validateGenerationReferences(references, caps.NANO_BANANA_3_MODEL).length, 14);
+  for (const size of [9_000_000, 9_000_001]) {
+    const parts = [part(4_500_000), part(size - 4_500_000)];
+    if (size === 9_000_000) assert.doesNotThrow(() => assertInputPayloadBudget({ references: parts }, parts));
+    else {
+      const credit = funded(); await assert.rejects(credit.handler({ data: { modelId: caps.NANO_BANANA_3_MODEL, prompt: 'Synthetic', references: parts } }), /Combined input/);
+      assert.equal(credit.reservations.length, 0); assert.equal(credit.calls.length, 0);
+      const key = byok(); await assert.rejects(key.handler({ data: { model: caps.NANO_BANANA_3_MODEL, image: parts[0], references: [parts[1]] } }), /Combined input/);
+      assert.equal(key.keys.length, 0); assert.equal(key.calls.length, 0);
+    }
+  }
+  assert.doesNotThrow(() => assertInputPayloadBudget('x'.repeat(9_499_998), []));
+  assert.throws(() => assertInputPayloadBudget('x'.repeat(9_499_999), []), /Combined input/);
+  assert.throws(() => assertInputPayloadBudget('漢'.repeat(3_200_000), []), /Combined input/);
 });

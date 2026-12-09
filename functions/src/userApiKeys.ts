@@ -1,4 +1,4 @@
-import { validateGenerationReferences } from './paidAi';
+import { assertInputPayloadBudget, validateGenerationReferences } from './paidAi';
 import { NANO_BANANA_3_MODEL, normalizeGeminiImageSize, supportsGeminiImageSize, generateNanoBanana3Image } from './geminiImageCapabilities';
 import { normalizeLegacyModelId } from './legacyModelNormalizer';
 import { enforceRateLimit } from './rateLimit';
@@ -212,6 +212,7 @@ export const generateWithUserKey = onCall(options, async request => {
     throw new HttpsError('failed-precondition', 'Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   }
   const references = validateGenerationReferences(request.data?.references, model, image ? 1 : 0);
+  if (request.data?.references !== undefined) assertInputPayloadBudget(request.data, [...(image ? [image] : []), ...references]);
   const key = await resolveUserApiKey(uid, model);
   if (!key) throw new HttpsError('failed-precondition', 'Configure a provider key in Settings.');
   try {

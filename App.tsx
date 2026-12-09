@@ -1,6 +1,6 @@
 import { prepareCreativeSource, runCreativeAction } from './services/creativeActionService';
 import { sanitizeEditText } from './services/editActionService';
-import { activeBrand, emptyBrandLock, normalizeBrandLock, prepareBrandLock, resolveBrandReference, isBrandLockModel, appendBrandLock, downscaleBrandReference } from './services/brandLockService';
+import { activeBrand, emptyBrandLock, normalizeBrandLock, prepareBrandLock, resolveBrandReference, isBrandLockModel, appendBrandLock, downscaleBrandReference, brandUploadCacheKey, persistBrandUpload } from './services/brandLockService';
 import { getVersionOriginalBlob } from './services/batchExportService';
 import type { BrandLockSettings, BrandLockReferenceRef } from './types';
 import type { BrandLockCandidate } from './components/BrandLockControl';
@@ -92,7 +92,7 @@ import {
 import { detectLikelyCanvasPadding } from './services/recomposeQualityService';
 import { toMarkLabel } from './services/versionUtils';
 import { applyEditResult, undoEditVersion, applyLayerSet, undoLayerVersion } from './services/layerService';
-import { cacheBlobByKey, layerCacheKey, getLayerBlob, buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob } from './services/imageCache';
+import { cacheBlobByKey, layerCacheKey, getLayerBlob, buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob, getCachedBlobByKey } from './services/imageCache';
 import { fetchProfileThumbnailDataUrl } from './services/imageService';
 import { friendlyAiAssistError } from './services/aiAssistGuard';
 import { billingService, makeRequestId, SITE_FUNDED_MODEL_MILLICREDITS, getSiteFundedMillicredits, type BillingState } from './services/billingService';
@@ -618,15 +618,27 @@ const App: React.FC = () => {
   const [history, setHistory] = useState<Generation[]>([]);
   const [brandLock, setBrandLock] = useState<BrandLockSettings>(emptyBrandLock);
   const [brandUploads, setBrandUploads] = useState<BrandLockCandidate[]>([]);
-  const brandUploadBlobs = useRef(new Map<string, Blob>());
+  const brandUploadOwner = user?.id || 'guest';
+  useEffect(() => {
+    let cancelled = false;
+    setBrandUploads([]);
+    void Promise.all(brandLock.referenceIds.filter(ref => ref.source === 'upload').map(async ref => {
+      const blob = await getCachedBlobByKey(brandUploadCacheKey(brandUploadOwner, ref.id));
+      return blob ? { ref, label: 'Uploaded brand asset' } : null;
+    })).then(items => { if (!cancelled) setBrandUploads(items.filter((item): item is BrandLockCandidate => item !== null)); });
+    return () => { cancelled = true; };
+  }, [brandUploadOwner, brandLock.referenceIds]);
   const activeBrandData = useMemo(() => activeBrand(config, brandColors, visualStyles), [config, brandColors, visualStyles]);
   const brandCandidates = useMemo<BrandLockCandidate[]>(() => [...history.flatMap(generation => generation.versions.slice().reverse().map((version, index) => ({
     ref: { id: `${generation.id}:${version.id}`, source: 'generation' as const, generationId: generation.id, versionId: version.id, ...(generation.folderId ? { folderId: generation.folderId } : {}) },
     label: `${generation.config.prompt.slice(0, 50) || 'Generation'} · ${version.label}`, imageUrl: version.imageUrl, latestForFolder: index === 0,
   }))), ...brandUploads], [history, brandUploads]);
   const resolveBrandBlob = async (ref: BrandLockReferenceRef): Promise<Blob> => {
-    const upload = brandUploadBlobs.current.get(ref.id);
-    if (upload) return upload;
+    if (ref.source === 'upload') {
+      const upload = await getCachedBlobByKey(brandUploadCacheKey(brandUploadOwner, ref.id));
+      if (upload) return upload;
+      throw new Error('Uploaded brand reference is unavailable on this device. Restore the upload or remove its id before generating.');
+    }
     const resolved = resolveBrandReference(ref, history);
     if (!resolved) throw new Error(`Brand reference ${ref.id} is unavailable. Remove it or restore its source.`);
     return getVersionOriginalBlob(resolved.generation.id, resolved.version);
@@ -635,8 +647,8 @@ const App: React.FC = () => {
     const prepared = await downscaleBrandReference(file);
     const blob = new Blob([Uint8Array.from(atob(prepared.base64Data), c => c.charCodeAt(0))], { type: prepared.mimeType });
     const id = `upload-${crypto.randomUUID()}`;
-    brandUploadBlobs.current.set(id, blob);
-    const candidate: BrandLockCandidate = { ref: { id, source: 'upload' }, label: `${file.name} (session only)` };
+    const ref = await persistBrandUpload(brandUploadOwner, { id, source: 'upload' }, blob, { write: cacheBlobByKey, read: getCachedBlobByKey });
+    const candidate: BrandLockCandidate = { ref, label: file.name };
     setBrandUploads(prev => [...prev, candidate]);
     return candidate;
   };

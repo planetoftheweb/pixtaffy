@@ -152,6 +152,7 @@ export const billingService = {
     batchReservationId?: string | null;
   }): Promise<GeneratedImage & { milliCreditsCharged: number; balanceMilliCredits: number }> => {
     input = { ...input, modelId: normalizeLegacyModelId(input.modelId) };
+    if (input.references !== undefined) (await import('./brandLockService')).assertBrandInputBudget(input.references, input);
     const call = httpsCallable<typeof input, GeneratedImage & { milliCreditsCharged: number; balanceMilliCredits: number }>(
       functions,
       'generateWithCredits',

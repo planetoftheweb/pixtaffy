@@ -46,6 +46,25 @@ export function resolveBrandReference(ref: BrandLockReferenceRef, history: Gener
   const version = generation?.versions.find(v => v.id === ref.versionId);
   return generation && version ? { generation, version } : null;
 }
+// Leave room below the 10 MB callable ceiling for JSON, prompts and context.
+export const BRAND_INPUT_BASE64_BUDGET = 9_000_000;
+export const BRAND_CALLABLE_BUDGET = 9_500_000;
+export const BRAND_REFERENCE_BASE64_BUDGET = 400_000;
+export function assertBrandInputBudget(parts: { base64Data: string }[], payload?: unknown) {
+  if (parts.reduce((total, part) => total + part.base64Data.length, 0) > BRAND_INPUT_BASE64_BUDGET
+    || (payload !== undefined && new TextEncoder().encode(JSON.stringify(payload)).length > BRAND_CALLABLE_BUDGET)) {
+    throw new Error('Combined input images and request are too large. Use smaller source/mask images or fewer brand references before spending.');
+  }
+}
+// Reserved cache keys survive history pruning. Scope assets to the current owner.
+export const brandUploadCacheKey = (owner: string, id: string) => `__brand_upload__|${owner}|${id}`;
+export async function persistBrandUpload(owner: string, ref: BrandLockReferenceRef, blob: Blob,
+  cache: { write: (key: string, blob: Blob) => Promise<void>; read: (key: string) => Promise<Blob | null> }) {
+  const key = brandUploadCacheKey(owner, ref.id);
+  await cache.write(key, blob);
+  if (!(await cache.read(key))) throw new Error('Could not save the brand reference on this device. Free browser storage and try again.');
+  return normalizeBrandLock({ ...emptyBrandLock(), referenceIds: [ref] }).referenceIds[0];
+}
 export async function downscaleBrandReference(blob: Blob) {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(blob.type)) throw new Error('Choose a PNG, JPEG or WebP reference.');
   const image = await createImageBitmap(blob);
@@ -58,8 +77,26 @@ export async function downscaleBrandReference(blob: Blob) {
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     let mimeType = 'image/png';
     let base64Data = canvas.toDataURL(mimeType).split(',')[1];
-    if (base64Data.length > 7_500_000) { mimeType = 'image/jpeg'; base64Data = canvas.toDataURL(mimeType, 0.85).split(',')[1]; }
-    if (!base64Data || base64Data.length > 7_500_000) throw new Error('Reference is too large after downscaling. Choose a smaller image.');
+    // Keep small transparent references lossless. Flatten larger assets onto white
+    // before JPEG encoding; progressively shrink until all fourteen can fit.
+    if (base64Data.length > BRAND_REFERENCE_BASE64_BUDGET) {
+      context.globalCompositeOperation = 'destination-over'; context.fillStyle = '#FFFFFF';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.globalCompositeOperation = 'source-over';
+      mimeType = 'image/jpeg';
+      base64Data = canvas.toDataURL(mimeType, 0.8).split(',')[1];
+      while (base64Data.length > BRAND_REFERENCE_BASE64_BUDGET && Math.max(canvas.width, canvas.height) > 256) {
+        const smaller = document.createElement('canvas');
+        smaller.width = Math.max(1, Math.round(canvas.width * 0.75)); smaller.height = Math.max(1, Math.round(canvas.height * 0.75));
+        const scaled = smaller.getContext('2d');
+        if (!scaled) throw new Error('Reference preparation is unavailable.');
+        scaled.drawImage(canvas, 0, 0, smaller.width, smaller.height);
+        canvas.width = smaller.width; canvas.height = smaller.height;
+        context.drawImage(smaller, 0, 0);
+        base64Data = canvas.toDataURL(mimeType, 0.8).split(',')[1];
+      }
+    }
+    if (!base64Data || base64Data.length > BRAND_REFERENCE_BASE64_BUDGET) throw new Error('Reference is too large after downscaling. Choose a smaller image.');
     return { mimeType, base64Data };
   } finally { image.close(); }
 }
@@ -69,6 +106,7 @@ export async function prepareBrandLock(settings: BrandLockSettings, colors: stri
   const block = brandLockBlock(settings, colors, fonts);
   const references = [];
   for (const ref of settings.referenceIds) references.push(await downscaleBrandReference(await resolve(ref)));
+  assertBrandInputBudget(references);
   return { block, references };
 }
 // CIELAB Delta E 76. Sample at 64px, quantize in 16-step RGB buckets and

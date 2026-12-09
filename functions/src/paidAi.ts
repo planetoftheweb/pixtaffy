@@ -576,17 +576,27 @@ export const generateGuestImage = onCall(
   },
 );
 
+// Reserve JSON and prompt overhead below the 10 MB callable request limit.
+export function assertInputPayloadBudget(data: unknown, parts: { base64Data: string }[]) {
+  if (parts.reduce((total, part) => total + part.base64Data.length, 0) > 9_000_000
+    || Buffer.byteLength(JSON.stringify(data), 'utf8') > 9_500_000) {
+    throw new HttpsError("invalid-argument", "Combined input images and request are too large. Use smaller source/mask images or fewer brand references before spending.");
+  }
+}
+
 export function validateGenerationReferences(value: unknown, model: string, sourceCount = 0): { base64Data: string; mimeType: string }[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new HttpsError("invalid-argument", "Invalid Brand Lock references.");
   try { assertNb3InputImageCount(value.length + sourceCount); }
   catch { throw new HttpsError("invalid-argument", "Nano Banana 3 allows 14 total input images, including the source and mask."); }
   if (value.length && !['gemini-nano-banana-3', 'openrouter:google/gemini-nano-banana-3'].includes(model)) throw new HttpsError("failed-precondition", "Brand references require Nano Banana 3. OpenAI and other model routes cannot carry these references.");
-  return value.map(part => {
+  const references = value.map(part => {
     if (!part || !['image/png', 'image/jpeg', 'image/webp'].includes(part.mimeType) || typeof part.base64Data !== 'string'
       || !part.base64Data.length || part.base64Data.length > 7_500_000 || !/^[a-z0-9+/]+={0,2}$/i.test(part.base64Data)) throw new HttpsError("invalid-argument", "References must be PNG, JPEG or WebP base64 bytes, never URLs or paths.");
     return { base64Data: part.base64Data, mimeType: part.mimeType };
   });
+  assertInputPayloadBudget(references, references);
+  return references;
 }
 
 export const generateWithCredits = onCall(
@@ -602,6 +612,7 @@ export const generateWithCredits = onCall(
       throw new HttpsError("failed-precondition", "Explicit Nano Banana 3 backgrounds need your own Gemini key.");
     }
     const references = validateGenerationReferences(request.data?.references, modelId);
+    if (request.data?.references !== undefined) assertInputPayloadBudget(request.data, references);
     const pricing = getPaidModelPrice(modelId, { imageSize });
     if (!pricing) {
       throw new HttpsError("failed-precondition", "This model is available with BYOK only.");

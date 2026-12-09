@@ -5,7 +5,7 @@ import { getStorage } from 'firebase-admin/storage';
 import { GoogleGenAI } from '@google/genai';
 import { HttpsError, onCall, type CallableRequest } from 'firebase-functions/v2/https';
 import { enabled, resolveUserApiKey, USER_API_KEYS_ENCRYPTION_KEY } from './userApiKeys';
-import { baseOptions, requireAuth, assertModelEnabled, reserveSpendCapacity, releaseSpendCapacity, recordSpendWithRetry } from './paidAi';
+import { assertInputPayloadBudget, baseOptions, requireAuth, assertModelEnabled, reserveSpendCapacity, releaseSpendCapacity, recordSpendWithRetry } from './paidAi';
 import { enforceRateLimit } from './rateLimit';
 import { ensureStarterGrant, reserveCredits, commitReservation, releaseReservation } from './billing';
 import { creativePrice } from './pricing';
@@ -76,6 +76,7 @@ export function validateCreativeRequest(data: any, route: CreativeActionRoute): 
   const references = (data.references || []).map(imagePart);
   try { assertNb3InputImageCount(1 + (params.mask ? 1 : 0) + references.length); }
   catch { throw new HttpsError('invalid-argument', 'Nano Banana 3 allows 14 total input images, including the source and mask.'); }
+  assertInputPayloadBudget(data, [data.source, ...(params.mask ? [params.mask] : []), ...references]);
   if (references.length && data.kind !== 'edit_object') throw new HttpsError('invalid-argument', 'References are supported for object edits only.');
   // Copy only the contract. Client uid, path and provider fields are never trusted.
   return { kind: data.kind, route, idempotencyKey: data.idempotencyKey, generationId: data.generationId,

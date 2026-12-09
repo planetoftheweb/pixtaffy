@@ -540,3 +540,59 @@ test('lock-off object edit golden contract stays identical for credits and BYOK,
     assert.deepEqual(buildNb3Interaction(request, 1600, 900), { model: 'gemini-nano-banana-3', input: [{ type: 'image', mime_type: base.source.mimeType, data: base.source.base64Data }, { type: 'text', text: request.params.prompt }], generation_config: { thinking_level: 'medium' }, response_format: { type: 'image', mime_type: 'image/png', image_size: '1K', aspect_ratio: '16:9' } });
   }
 });
+
+
+test('edit aggregate budget counts source, mask and references before any spend', async () => {
+  const req = await input(); req.kind = 'edit_object'; req.params = { imageSize: '1K', prompt: 'Synthetic', mask: { mimeType: 'image/png', base64Data: 'A'.repeat(3_000_000) } };
+  req.source = { mimeType: 'image/png', base64Data: 'A'.repeat(3_000_000) };
+  req.references = [{ mimeType: 'image/png', base64Data: 'A'.repeat(3_000_000) }];
+  assert.doesNotThrow(() => validateCreativeRequest(req, 'key'));
+  req.references[0].base64Data += 'A';
+  assert.throws(() => validateCreativeRequest(req, 'key'), /Combined input/);
+  for (const route of ['credits', 'key'] as const) {
+    const { deps, req: call, events } = await editSetup(route);
+    call.data = { ...req, route };
+    await assert.rejects(runCreativeAction(call, route, deps), /Combined input/);
+    for (const event of ['reserve', 'hold', 'provider', 'store']) assert.equal(events.includes(event), false);
+  }
+});
+
+test('BYOK real request builder carries tagged base and mask plus all twelve references', async () => {
+  const { req, deps } = await editSetup('key');
+  req.data.params.mask = { mimeType: 'image/png', base64Data: (await sharp({ create: { width: 16, height: 9, channels: 4, background: '#FFFFFF' } }).png().toBuffer()).toString('base64') };
+  req.data.references = Array.from({ length: 12 }, () => ({ ...req.data.source }));
+  let captured: any;
+  const generate = deps.generate;
+  deps.generate = async (key, wire) => { captured = wire; return generate(key, wire); };
+  await runCreativeAction(req, 'key', deps);
+  assert.equal(captured.model, 'gemini-nano-banana-3');
+  const images = captured.input.filter((part: any) => part.type === 'image');
+  assert.equal(images.length, 14);
+  assert.deepEqual(images[0], { type: 'image', mime_type: req.data.source.mimeType, data: req.data.source.base64Data, annotations: [{ type: 'image_metadata', reference_type: 'base_image' }] });
+  assert.deepEqual(images[1], { type: 'image', mime_type: 'image/png', data: req.data.params.mask.base64Data, annotations: [{ type: 'image_metadata', reference_type: 'mask' }] });
+  assert.deepEqual(images.slice(2), req.data.references.map((part: any) => ({ type: 'image', mime_type: part.mimeType, data: part.base64Data })));
+  req.data.references.push(req.data.source);
+  assert.throws(() => validateCreativeRequest(req.data, 'key'), /14 total/);
+});
+
+
+test('installed Gemini SDK serializes all fourteen mask/reference image parts unchanged', async t => {
+  const req = await input(); req.kind = 'edit_object'; req.params = { imageSize: '2K', prompt: 'Synthetic exact palette', mask: req.source };
+  req.references = Array.from({ length: 12 }, () => ({ ...req.source }));
+  const wire = buildNb3Interaction(validateCreativeRequest(req, 'key'), 16, 9);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+    calls++;
+    const sent = new Request(url, options);
+    assert.match(sent.url, /v1beta\/interactions/);
+    assert.equal(sent.headers.get('Api-Revision'), '2026-05-20');
+    const body: any = await sent.json();
+    assert.deepEqual(body, wire);
+    assert.equal(body.input.filter((part: any) => part.type === 'image').length, 14);
+    assert.equal(body.input[0].annotations[0].reference_type, 'base_image');
+    assert.equal(body.input[1].annotations[0].reference_type, 'mask');
+    return new Response(JSON.stringify({ id: 'synthetic', steps: [] }), { headers: { 'Content-Type': 'application/json' } });
+  });
+  await creativeDependencies.generate('synthetic', wire);
+  assert.equal(calls, 1);
+});

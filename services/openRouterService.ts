@@ -1,4 +1,4 @@
-import { appendBrandLock, referenceCapacity } from './brandLockService';
+import { assertBrandInputBudget, appendBrandLock, referenceCapacity } from './brandLockService';
 import type { BrandLockPayload } from '../types';
 import { normalizeGeminiImageSize } from '../utils/geminiImageCapabilities';
 import { normalizeLegacyOpenRouterSlug } from '../utils/legacyModelNormalizer';
@@ -77,6 +77,7 @@ export const generateOpenRouterImage = async (
   if (options.brandLock && !isNB3) throw new Error('Brand Lock requires Nano Banana 3.');
   referenceCapacity(options.brandLock?.references.length || 0);
   prompt = appendBrandLock(prompt, options.brandLock);
+  if (options.brandLock) assertBrandInputBudget(options.brandLock.references, { prompt, config, options });
   if (isNB3 && options.background && options.background !== 'auto') throw new Error('Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   if (!apiKey?.trim()) {
     throw new Error(`OpenRouter API key is required for ${options.modelSlug}`);

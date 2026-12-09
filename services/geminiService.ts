@@ -1,4 +1,4 @@
-import { appendBrandLock, referenceCapacity, isBrandLockModel } from './brandLockService';
+import { assertBrandInputBudget, appendBrandLock, referenceCapacity, isBrandLockModel } from './brandLockService';
 import type { BrandLockPayload } from '../types';
 import { normalizeGeminiImageSize, supportsGeminiImageSize, generateTransparentGeminiImage } from '../utils/geminiImageCapabilities';
 import { GoogleGenAI, Type } from "@google/genai";
@@ -100,6 +100,7 @@ const withActualGeminiModel = (image: GeneratedImage, generationModel: string): 
 });
 
 const generateImageContent = async (ai: any, options: RefineGraphicOptions | undefined, request: any) => {
+  if (options?.brandLock) assertBrandInputBudget((Array.isArray(request.contents) ? request.contents : [request.contents]).flatMap((content: any) => content.parts.filter((part: any) => part.inlineData).map((part: any) => ({ base64Data: part.inlineData.data }))), request);
   if (request.model === NANO_BANANA_3_MODEL && (options?.background === 'transparent' || options?.background === 'opaque')) {
     return generateTransparentGeminiImage(ai, { model: request.model, parts: request.contents.parts,
       aspectRatio: request.config.imageConfig.aspectRatio, imageSize: options.imageSize, background: options.background,

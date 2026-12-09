@@ -1,4 +1,4 @@
-import { appendBrandLock } from './brandLockService';
+import { assertBrandInputBudget, appendBrandLock } from './brandLockService';
 import type { BrandLockPayload } from '../types';
 import { refineSvg as legacyRefineSvg } from './svgService';
 import { generateSvg as legacyGenerateSvg } from './svgService';
@@ -30,6 +30,7 @@ export async function generateWithUserKey(payload: Record<string, unknown>): Pro
     const cleanOptions = options ? Object.fromEntries(Object.entries(options).filter(([key]) => key !== 'brandLock')) : undefined;
     payload = { ...rest, ...(cleanOptions ? { options: cleanOptions } : {}), systemPrompt: appendBrandLock(String(rest.systemPrompt || ''), lock), references: lock.references };
   }
+  if (payload.references !== undefined) assertBrandInputBudget([...(payload.image ? [payload.image as { base64Data: string }] : []), ...(payload.references as { base64Data: string }[])], payload);
   const result = await call<GeneratedImage & { svgCode: string }>('generateWithUserKey', payload);
   if (result.svgCode) {
     result.svgCode = sanitizeSvg(result.svgCode);

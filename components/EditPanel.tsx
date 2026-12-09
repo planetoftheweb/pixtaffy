@@ -1,5 +1,5 @@
 import { BrandLockControl, type BrandLockControlProps } from './BrandLockControl';
-import { appendBrandLock, checkPaletteBlob, type checkPalettePixels, referenceCapacity } from '../services/brandLockService';
+import { assertBrandInputBudget, appendBrandLock, checkPaletteBlob, type checkPalettePixels, referenceCapacity } from '../services/brandLockService';
 import type { BrandLockPayload } from '../types';
 import React, { useEffect, useRef, useState } from 'react';
 import { MousePointer2, Paintbrush, Scissors, Trash2, X } from 'lucide-react';
@@ -73,6 +73,7 @@ export function EditPanel({ children, generation, version, route, onResult, onCl
             ...(mode === 'Select' && selection.strokes.length && edit.action !== 'cutout' ? { mask: { base64Data: selectionMaskPng(prepared.baseWidth, prepared.baseHeight, selection.strokes.map(s => ({ ...s, radius: s.radius * prepared.baseWidth / 1024 }))).split(',')[1], mimeType: 'image/png' } } : {}),
             ...(edit.action === 'recolor' ? { hex: edit.hex.toUpperCase() } : {}), ...(edit.action === 'font' ? { font: sanitizeEditText(edit.font, 100) } : {}) } };
         if (lock) { request.params.prompt = appendBrandLock(request.params.prompt || '', lock, 2000); if (lock.references.length) request.references = lock.references; }
+        if (lock) assertBrandInputBudget([request.source, ...(request.params.mask ? [request.params.mask] : []), ...(request.references || [])], request);
         requestRef.current = request;
       }
       const result = await execute({ route: route!, request, signal: abort.signal });

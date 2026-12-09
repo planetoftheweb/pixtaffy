@@ -8,7 +8,7 @@ const plain = value => JSON.parse(JSON.stringify(value));
 function load(path, dependencies = {}, globals = {}) {
   const exports = {};
   vm.runInNewContext(ts.transpileModule(read(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
-    { exports, console, ...globals, require: name => { if (name in dependencies) return dependencies[name]; throw Error(name); } });
+    { exports, console, TextEncoder, ...globals, require: name => { if (name in dependencies) return dependencies[name]; throw Error(name); } });
   return exports;
 }
 const edit = load('services/editActionService.ts');
@@ -69,7 +69,7 @@ test('references downscale to 2048, reject oversize bytes, and retain all N inpu
   const canvases = []; let closed = 0, outputSize = 10;
   const downscale = load('services/brandLockService.ts', { './editActionService': edit }, {
     createImageBitmap: async () => ({ width: 4096, height: 2048, close: () => closed++ }),
-    document: { createElement: () => { const canvas = { getContext: () => ({ drawImage() {} }), toDataURL: () => 'data:image/png;base64,' + 'A'.repeat(outputSize) }; canvases.push(canvas); return canvas; } },
+    document: { createElement: () => { const canvas = { getContext: () => ({ drawImage() {}, fillRect() {} }), toDataURL: () => 'data:image/png;base64,' + 'A'.repeat(outputSize) }; canvases.push(canvas); return canvas; } },
   });
   for (const n of [0, 1, 13, 14]) {
     const payload = await downscale.prepareBrandLock({ ...settings, referenceIds: Array.from({ length: n }, (_, i) => ({ id: String(i), source: 'upload' })) }, ['#abcdef'], ['Acme Sans'], async () => ({ type: 'image/png' }));
@@ -147,4 +147,71 @@ test('production preset save and update persist normalized settings without imag
   await service.updatePreset({ ...user, preferences: { presets: saved.presets } }, loaded.id, { brandLock: api.normalizeBrandLock({ ...lock, includePalette: false }) });
   assert.equal(writes[1].presets[0].brandLock.includePalette, false);
   assert.doesNotMatch(JSON.stringify(writes), /base64Data|imageData|data:/);
+});
+
+
+test('aggregate input and serialized callable budget includes actual source and mask', () => {
+  const part = length => ({ base64Data: 'A'.repeat(length) });
+  api.assertBrandInputBudget([part(4_500_000), part(4_500_000)]);
+  assert.throws(() => api.assertBrandInputBudget([part(4_500_000), part(4_500_001)]), /Combined input/);
+  api.assertBrandInputBudget(Array(14).fill(part(api.BRAND_REFERENCE_BASE64_BUDGET)));
+  api.assertBrandInputBudget([], 'x'.repeat(9_499_998));
+  assert.throws(() => api.assertBrandInputBudget([], 'x'.repeat(9_499_999)), /Combined input/);
+  assert.throws(() => api.assertBrandInputBudget([], '漢'.repeat(3_200_000)), /Combined input/);
+  assert.match(read('components/EditPanel.tsx'), /assertBrandInputBudget\(\[request.source, .*request.params.mask.*request.references/);
+});
+
+test('uploaded preset ids resolve after reload through production upload and resolver functions', async () => {
+  const source = read('App.tsx');
+  const uploadBody = source.slice(source.indexOf('  const uploadBrandReference ='), source.indexOf('  const prepareActiveBrandLock'));
+  const resolveBody = source.slice(source.indexOf('  const resolveBrandBlob ='), source.indexOf('  const uploadBrandReference'));
+  const db = new Map(), storedPresets = [];
+  const globals = {
+    crypto: { randomUUID: () => 'synthetic-upload' }, Blob, Uint8Array, atob,
+    brandUploadOwner: 'synthetic-owner', history: [],
+    downscaleBrandReference: async () => ({ base64Data: 'YQ==', mimeType: 'image/png' }),
+    persistBrandUpload: api.persistBrandUpload, brandUploadCacheKey: api.brandUploadCacheKey,
+    cacheBlobByKey: async (key, blob) => db.set(key, blob), getCachedBlobByKey: async key => db.get(key) || null,
+    setBrandUploads() {}, resolveBrandReference: api.resolveBrandReference, getVersionOriginalBlob: () => { throw Error('unexpected history'); },
+  };
+  const evaluate = code => {
+    const exports = {};
+    vm.runInNewContext(ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, { exports, ...globals });
+    return exports;
+  };
+  const candidate = await evaluate(uploadBody + '; exports.upload = uploadBrandReference;').upload({ name: 'Synthetic.png' });
+  assert.equal(candidate.ref.source, 'upload');
+  assert.doesNotMatch(candidate.label, /session/i);
+  const presetService = load('services/presetService.ts', { './authService': { authService: { updateUserPreferences: async (_uid, preferences) => storedPresets.push(plain(preferences)) } } }, { crypto: { randomUUID: () => 'synthetic-preset' } }).presetService;
+  await presetService.savePreset({ id: 'synthetic-owner', preferences: {} }, 'Brand', { brandLock: api.normalizeBrandLock({ ...settings, referenceIds: [candidate.ref] }) });
+  const json = JSON.stringify(storedPresets[0]); assert.doesNotMatch(json, /base64Data|imageData|data:/);
+  const loaded = presets.sanitizeToolbarPresetList(JSON.parse(json).presets)[0];
+  // Fresh production resolver has no in-memory upload map after page reload.
+  const reloaded = evaluate(resolveBody + '; exports.resolve = resolveBrandBlob;');
+  const blob = await reloaded.resolve(loaded.brandLock.referenceIds[0]);
+  assert.equal(await blob.text(), 'a');
+  assert.ok([...db.keys()][0].startsWith('__brand_upload__|synthetic-owner|'));
+  const missing = { ...candidate.ref, id: 'missing-upload' };
+  await assert.rejects(reloaded.resolve(missing), /unavailable on this device/);
+  assert.match(source, /brandLock.referenceIds.filter\(ref => ref.source === 'upload'\)/);
+  assert.match(read('services/imageCache.ts'), /!key.startsWith\(RESERVED_KEY_PREFIX\)/);
+  await assert.rejects(api.persistBrandUpload('owner', candidate.ref, blob, { write: async () => {}, read: async () => null }), /Could not save/);
+});
+
+
+test('large references re-encode and progressively shrink to the fourteen-image budget', async () => {
+  let encodes = 0;
+  const canvases = [];
+  const downscale = load('services/brandLockService.ts', { './editActionService': edit }, {
+    createImageBitmap: async () => ({ width: 4096, height: 4096, close() {} }),
+    document: { createElement: () => {
+      const canvas = { getContext: () => ({ drawImage() {}, fillRect() {} }), toDataURL(mime) { encodes++; return `data:${mime};base64,` + 'A'.repeat(mime === 'image/png' ? 8_000_000 : Math.round(this.width * this.height)); } };
+      canvases.push(canvas); return canvas;
+    } },
+  });
+  const payload = await downscale.prepareBrandLock({ ...settings, referenceIds: Array.from({ length: 14 }, (_, i) => ({ id: String(i), source: 'upload' })) }, [], [], async () => ({ type: 'image/png' }));
+  assert.equal(payload.references.length, 14);
+  assert.ok(payload.references.every(ref => ref.mimeType === 'image/jpeg' && ref.base64Data.length <= api.BRAND_REFERENCE_BASE64_BUDGET));
+  api.assertBrandInputBudget(payload.references);
+  assert.ok(encodes > 28); assert.ok(canvases.every(canvas => canvas.width <= 2048 && canvas.height <= 2048));
 });
