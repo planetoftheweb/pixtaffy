@@ -1,3 +1,4 @@
+import { normalizeLayerSet } from './layerService';
 import { normalizeLegacyModelId } from '../utils/legacyModelNormalizer';
 import { db } from "./firebase";
 import { 
@@ -97,6 +98,7 @@ const normalizeVersion = (
     svgCode: version.svgCode,
     refinementPrompt: version.refinementPrompt,
     parentVersionId: version.parentVersionId,
+    layers: normalizeLayerSet(version.layers),
     modelId: version.modelId ? normalizeLegacyModelId(version.modelId) : undefined,
   };
 };

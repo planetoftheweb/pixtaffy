@@ -7,6 +7,16 @@ import {
   type OpenAIImageBackground,
 } from "./openaiImageBackground";
 
+// Model-level catalog, not the generic Images schema, defines these capabilities.
+export const OPENROUTER_NB3_CAPABILITIES = {
+  model: 'google/gemini-nano-banana-3',
+  parameters: ['resolution', 'aspect_ratio', 'n', 'input_references', 'response_format'],
+  resolutions: ['1K', '2K', '4K'],
+  aspectRatios: ['1:1', '1:4', '1:8', '2:3', '3:2', '3:4', '4:1', '4:3', '4:5', '5:4', '8:1', '9:16', '16:9', '21:9'],
+  maxImages: 1, maxReferences: 14,
+  splitLayers: false, task: false, mask: false, background: false, thinking: false,
+} as const;
+
 export interface OpenRouterImageResult {
   base64Data: string;
   mimeType: string;
@@ -47,7 +57,7 @@ export async function generateOpenRouterImageCore(input: {
   let prompt = input.prompt;
   const background = normalizeOpenAIImageBackground(input.background);
   input = { ...input, modelSlug: normalizeLegacyOpenRouterSlug(input.modelSlug) };
-  const isNB3 = input.modelSlug === 'google/gemini-nano-banana-3';
+  const isNB3 = input.modelSlug === OPENROUTER_NB3_CAPABILITIES.model;
   if (isNB3 && background !== 'auto') throw new Error('Explicit Nano Banana 3 backgrounds need your own Gemini key.');
   const supportsTransparency = supportsOpenAIBackgroundOpenRouterSlug(input.modelSlug);
   if (supportsTransparency && background === "transparent") {
@@ -57,7 +67,7 @@ export async function generateOpenRouterImageCore(input: {
     model: input.modelSlug.replace(/^(google\/gemini-[a-z0-9.-]*-image)-preview$/i, '$1'),
     prompt,
     ...(isNB3 ? { response_format: 'b64_json' } : { output_format: "png" }),
-    ...(input.user ? { user: input.user } : {}),
+    ...(input.user && !isNB3 ? { user: input.user } : {}),
   };
   if (supportsTransparency && background !== "auto") {
     baseBody.background = background;
@@ -87,7 +97,8 @@ export async function generateOpenRouterImageCore(input: {
       json = candidate;
       break;
     }
-    lastError = candidate?.error?.message ?? candidate?.error ?? `HTTP ${response.status}`;
+    // Provider text can contain request data or credentials. Return status only.
+    lastError = response.status === 400 ? 'HTTP 400: Unsupported size or image request.' : `HTTP ${response.status}`;
     if (response.status !== 400) break;
   }
   if (!json) throw new Error(`OpenRouter (${input.modelSlug}): ${lastError}`);

@@ -161,3 +161,11 @@ export const AI_ASSIST_MILLICREDITS: Record<AiAssistAction, number> = {
   brand_guidelines_image: 200,
   brand_guidelines_pdf: 500,
 };
+
+export function creativePrice(kind: string, params: { layerCount: number; imageSize: string }) {
+  if (kind !== 'split_layers' || !Number.isInteger(params.layerCount) || params.layerCount < 3 || params.layerCount > 6
+    || !['1K', '2K'].includes(params.imageSize)) throw new Error('Invalid layer settings.');
+  // Inference: Google bills each returned layer as an image. Charge the requested count.
+  const image = getPaidModelPrice('gemini-nano-banana-3', params)!;
+  return { milliCredits: params.layerCount * image.milliCredits, costCeilingUsd: params.layerCount * image.costCeilingUsd };
+}

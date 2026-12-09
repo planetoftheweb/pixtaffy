@@ -1,3 +1,4 @@
+import type { GenerationLayerSet } from './types';
 import { normalizeGeminiImageSize, supportsGeminiTransparentBackground } from './utils/geminiImageCapabilities';
 import { normalizeLegacyModelId, normalizeLegacyOpenRouterModels } from './utils/legacyModelNormalizer';
 import { STARTUP_GATE_TIMEOUT_MS, hasSavedMemberHint, shouldResolveMemberSession, shouldShowStartupGate, shouldShowGuestCreditsIssue } from './utils/startupGate';
@@ -82,7 +83,8 @@ import {
 } from './services/timeEstimationService';
 import { detectLikelyCanvasPadding } from './services/recomposeQualityService';
 import { toMarkLabel } from './services/versionUtils';
-import { buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob } from './services/imageCache';
+import { applyLayerSet, undoLayerVersion } from './services/layerService';
+import { cacheBlobByKey, layerCacheKey, getLayerBlob, buildImageCacheKey, buildProfileImageCacheKey, getCachedImageBlob } from './services/imageCache';
 import { fetchProfileThumbnailDataUrl } from './services/imageService';
 import { friendlyAiAssistError } from './services/aiAssistGuard';
 import { billingService, makeRequestId, SITE_FUNDED_MODEL_MILLICREDITS, getSiteFundedMillicredits, type BillingState } from './services/billingService';
@@ -2888,6 +2890,40 @@ const App: React.FC = () => {
   // clears the star; calling with a different id moves the star. Persists to
   // the same storage as every other generation mutation so the choice
   // survives reload + cross-device sync.
+  const layerUndoRef = useRef<{ generationId: string; versionId: string } | null>(null);
+  useEffect(() => {
+    const undo = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.shiftKey || event.key.toLowerCase() !== 'z') return;
+      if ((event.target as HTMLElement)?.closest('input, textarea, [contenteditable="true"], [aria-label="Build Studio"]')) return;
+      const pending = layerUndoRef.current;
+      const current = currentGenerationRef.current;
+      if (!pending || current?.id !== pending.generationId) return;
+      event.preventDefault();
+      const next = undoLayerVersion(current, pending.versionId);
+      layerUndoRef.current = null;
+      currentGenerationRef.current = next; setCurrentGeneration(next);
+      historyRef.current = historyRef.current.map(g => g.id === next.id ? next : g); setHistory(historyRef.current);
+      void historyService.updateGeneration(user, next).catch(() => setError('The undo could not be saved.'));
+    };
+    window.addEventListener('keydown', undo);
+    return () => window.removeEventListener('keydown', undo);
+  }, [user]);
+  const handleLayersChange = async (generationId: string, versionId: string, layers: GenerationLayerSet, createVersion = false) => {
+    const source = currentGenerationRef.current?.id === generationId ? currentGenerationRef.current : historyRef.current.find(g => g.id === generationId);
+    if (!source) throw new Error('The source generation is unavailable.');
+    const next = applyLayerSet(source, versionId, layers, crypto.randomUUID(), createVersion);
+    const selected = next.versions[next.currentVersionIndex];
+    // Cache under the new version before persistence or any Storage upload.
+    await Promise.all(layers.layers.map(async layer => {
+      await cacheBlobByKey(layerCacheKey(generationId, selected.id, layer.id), await getLayerBlob(generationId, versionId, layer));
+    }));
+    if (selected.id !== versionId) layerUndoRef.current = { generationId, versionId: selected.id };
+    historyRef.current = historyRef.current.map(g => g.id === generationId ? next : g);
+    setHistory(historyRef.current);
+    if (currentGenerationRef.current?.id === generationId) { setCurrentGeneration(next); currentGenerationRef.current = next; }
+    await historyService.updateGeneration(user, next);
+  };
+
   const handleToggleStarred = useCallback(
     (versionId: string) => {
       const current = currentGenerationRef.current;
@@ -4964,6 +5000,8 @@ const App: React.FC = () => {
                 lands at the top of the page on load. */}
             {(currentGeneration || hasRunningGenerationJobs || history.length === 0) && (
               <ImageDisplay
+                creativeRoute={user ? (getApiKeyForModel('gemini-nano-banana-3') ? 'key' : 'credits') : null}
+                onLayersChange={handleLayersChange}
                 generation={currentGeneration}
                 onRefine={handleRefine}
                 onRerun={handleRerun}

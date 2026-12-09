@@ -1,3 +1,5 @@
+import { LayersPanel } from './LayersPanel';
+import type { CreativeActionRoute, GenerationLayerSet } from '../types';
 import { FOCUS_RING } from '../utils/focusRing';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useId } from 'react';
 import { createPortal } from 'react-dom';
@@ -37,6 +39,8 @@ export interface ImageDisplayComparisonState {
 }
 
 interface ImageDisplayProps {
+  creativeRoute?: CreativeActionRoute | null;
+  onLayersChange?: (generationId: string, versionId: string, layers: GenerationLayerSet) => void | Promise<void>;
   generation: Generation | null;
   onRefine: (refinementText: string) => void;
   /**
@@ -151,7 +155,10 @@ export const ImageDisplay: React.FC<ImageDisplayProps> = ({
   onNavigateToGeneration,
   toolbarCollapsed = false,
   onOpenBuildStudio,
+  creativeRoute = null,
+  onLayersChange,
 }) => {
+  const [layersOpen, setLayersOpen] = useState(false);
   const unavailableId = React.useId();
   // In focus mode the toolbar is gone, so let the image claim that height
   // (less letterboxing). With the toolbar open we stay conservative so the
@@ -3090,6 +3097,12 @@ ${version.svgCode}
 
               {/* Build Studio — turn this image into a sequential reveal
                   animation (draw boxes, zoom/fade-in tour) and export MP4. */}
+              <ActionButton onClick={() => { if (creativeRoute) setLayersOpen(true); }} tooltip="Split into layers"
+                description={creativeRoute === 'credits' ? 'Splitting into layers needs your own Gemini key in Settings. Nano Banana 3 on OpenRouter supports one output image.' : creativeRoute ? 'Nano Banana 3 separates this image into 3 to 6 editable PNG layers. Choose a count and see the price before confirming.' : 'Split into layers with Nano Banana 3. Needs a PixTaffy account with credits or your own Gemini key.'}>
+                <Layers size={18} />
+              </ActionButton>
+              {layersOpen && generation && version && <LayersPanel key={`${generation.id}:${version.id}`} generation={generation} version={version} route={creativeRoute}
+                onChange={onLayersChange || (() => {})} onClose={() => setLayersOpen(false)} />}
               {onOpenBuildStudio && (
                 <ActionButton
                   onClick={onOpenBuildStudio}

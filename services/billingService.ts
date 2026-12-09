@@ -295,3 +295,9 @@ export const billingService = {
     window.location.assign(response.data.url);
   },
 };
+
+export function getCreativeActionMillicredits(kind: string, params: { layerCount: number; imageSize: string }): number {
+  if (kind !== 'split_layers' || !Number.isInteger(params.layerCount) || params.layerCount < 3 || params.layerCount > 6
+    || !['1K', '2K'].includes(params.imageSize)) throw new Error('Choose 3 to 6 layers at 1K or 2K.');
+  return params.layerCount * getSiteFundedMillicredits('gemini-nano-banana-3', params.imageSize)!;
+}

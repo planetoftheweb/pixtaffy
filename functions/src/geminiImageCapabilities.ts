@@ -10,6 +10,16 @@ export const supportsGeminiImageSize = (model: string): boolean =>
   [NANO_BANANA_3_MODEL, 'gemini-nano-banana-2.1', 'gemini-3.1-flash-image', 'gemini-3.1-flash-image-preview', 'gemini-3-pro-image', 'gemini'].includes(nativeModel(model));
 export const supportsGeminiTransparentBackground = (model: string): boolean => nativeModel(model) === NANO_BANANA_3_MODEL;
 
+export const interactionInputFromParts = (parts: any[]): any[] => parts.map(part => part.inlineData
+  ? { type: 'image', data: part.inlineData.data, mime_type: part.inlineData.mimeType }
+  : { type: 'text', text: part.text });
+
+export const nearestGeminiAspectRatio = (source: string, ratios: readonly string[] = GEMINI_EXTENDED_ASPECT_RATIOS): string => {
+  const ratioValue = (ratio: string) => { const [w, h] = ratio.split(':').map(Number); return w / h; };
+  return ratios.includes(source) ? source
+    : [...ratios].sort((a, b) => Math.abs(ratioValue(a) - ratioValue(source)) - Math.abs(ratioValue(b) - ratioValue(source)))[0];
+};
+
 // Adapt explicit Interactions backgrounds to the existing GenerateContent response parser.
 export async function generateTransparentGeminiImage(ai: any, input: {
   model: string; parts: any[]; aspectRatio: string; imageSize?: unknown; background?: 'opaque' | 'transparent'; systemPrompt?: string;
@@ -18,9 +28,7 @@ export async function generateTransparentGeminiImage(ai: any, input: {
   if (input.parts.filter(part => part.inlineData).length > NB3_MAX_REFERENCE_IMAGES) throw new Error('At most 14 reference images are supported.');
   const response = await ai.interactions.create({
     model: input.model,
-    input: input.parts.map(part => part.inlineData
-      ? { type: 'image', data: part.inlineData.data, mime_type: part.inlineData.mimeType }
-      : { type: 'text', text: part.text }),
+    input: interactionInputFromParts(input.parts),
     ...(input.systemPrompt?.trim() ? { system_instruction: input.systemPrompt.trim() } : {}),
     response_format: { type: 'image', background: input.background || 'transparent', mime_type: 'image/png', aspect_ratio: input.aspectRatio, image_size: normalizeGeminiImageSize(input.imageSize) },
   });
@@ -41,9 +49,7 @@ export async function generateNanoBanana3Image(ai: any, input: {
   for (const [index, model] of candidates.entries()) {
     const ratios: readonly string[] = model === 'gemini-3-pro-image'
       ? GEMINI_EXTENDED_ASPECT_RATIOS.filter(ratio => !['1:4', '4:1', '1:8', '8:1'].includes(ratio)) : GEMINI_EXTENDED_ASPECT_RATIOS;
-    const ratioValue = (ratio: string) => { const [w, h] = ratio.split(':').map(Number); return w / h; };
-    const aspectRatio = ratios.includes(input.aspectRatio) ? input.aspectRatio
-      : [...ratios].sort((a, b) => Math.abs(ratioValue(a) - ratioValue(input.aspectRatio)) - Math.abs(ratioValue(b) - ratioValue(input.aspectRatio)))[0];
+    const aspectRatio = nearestGeminiAspectRatio(input.aspectRatio, ratios);
     try {
       const response = await ai.models.generateContent({ model, contents: [{ role: 'user', parts: input.parts }],
         config: { responseModalities: ['TEXT', 'IMAGE'], imageConfig: { aspectRatio, imageSize: normalizeGeminiImageSize(input.imageSize) },

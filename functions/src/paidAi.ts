@@ -60,7 +60,7 @@ const ALLOWED_ORIGINS: Array<string | RegExp> = [
   /^http:\/\/127\.0\.0\.1:\d+$/,
 ];
 
-const baseOptions = {
+export const baseOptions = {
   region: REGION,
   cors: ALLOWED_ORIGINS,
   enforceAppCheck: true,
@@ -72,7 +72,7 @@ const db = () => getFirestore();
 const GUEST_DEVICE_WINDOW_MS = 30 * 24 * 60 * 60 * 1_000;
 const GUEST_IP_DAILY_LIMIT = 5;
 
-function requireAuth(request: CallableRequest): { uid: string; isAdmin: boolean } {
+export function requireAuth(request: CallableRequest): { uid: string; isAdmin: boolean } {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError("unauthenticated", "Sign in to use PixTaffy AI.");
   return { uid, isAdmin: request.auth?.token?.admin === true };
@@ -88,7 +88,7 @@ function validateIdempotencyKey(value: unknown): string {
 const dateKey = () => new Date().toISOString().slice(0, 10);
 const holdExpiry = (day: string) => Timestamp.fromMillis(Date.parse(`${day}T00:00:00Z`) + 3 * 24 * 60 * 60 * 1_000);
 
-export async function reserveSpendCapacity(provider: "openrouter" | "gemini", maximumCostUsd: number, holdId?: string): Promise<void> {
+export async function reserveSpendCapacity(provider: "openrouter" | "gemini" | "gemini_image", maximumCostUsd: number, holdId?: string): Promise<void> {
   const day = holdId ? holdId.slice(0, 10) : dateKey();
   const ref = db().doc(`systemSpend/${day}`);
   // Rules restrict systemSpend and its holds to admins; ordinary clients have no access.
@@ -100,11 +100,11 @@ export async function reserveSpendCapacity(provider: "openrouter" | "gemini", ma
     const spent = Number(snap.data()?.[`${provider}Usd`] ?? 0);
     const reservedField = `${provider}ReservedUsd`;
     const reserved = Number(snap.data()?.[reservedField] ?? 0);
-    const cap = provider === "openrouter" ? 25 : 5;
+    const cap = provider === "gemini" ? 5 : 25;
     if (spent + reserved + maximumCostUsd > cap) {
       throw new HttpsError(
         "unavailable",
-        `PixTaffy ${provider === "openrouter" ? "image generation" : "AI assist"} reached today's safety limit. BYOK generation is still available.`,
+        `PixTaffy ${provider === "gemini" ? "AI assist" : "image generation"} reached today's safety limit. BYOK generation is still available.`,
       );
     }
     tx.set(ref, { [reservedField]: reserved + maximumCostUsd, updatedAt: Date.now() }, { merge: true });
@@ -112,7 +112,7 @@ export async function reserveSpendCapacity(provider: "openrouter" | "gemini", ma
   });
 }
 
-export async function releaseSpendCapacity(provider: "openrouter" | "gemini", maximumCostUsd: number, holdId?: string): Promise<void> {
+export async function releaseSpendCapacity(provider: "openrouter" | "gemini" | "gemini_image", maximumCostUsd: number, holdId?: string): Promise<void> {
   const day = holdId ? holdId.slice(0, 10) : dateKey();
   const ref = db().doc(`systemSpend/${day}`);
   const holdRef = holdId ? db().doc(`systemSpend/${day}/holds/${holdId}`) : null;
@@ -129,7 +129,7 @@ export async function releaseSpendCapacity(provider: "openrouter" | "gemini", ma
 }
 
 export async function recordSpend(
-  provider: "openrouter" | "gemini",
+  provider: "openrouter" | "gemini" | "gemini_image",
   costUsd: number,
   modelOrAction: string,
   reservedCostUsd = 0,
@@ -162,7 +162,7 @@ export async function recordSpend(
     return { total, recorded: true };
   }).then(({ total, recorded }) => {
     if (!recorded) return total;
-    const warningThresholds = provider === "openrouter" ? [10, 20] : [2, 4];
+    const warningThresholds = provider === "gemini" ? [2, 4] : [10, 20];
     const crossed = warningThresholds.filter((threshold) => total >= threshold && total - safeCost < threshold);
     for (const threshold of crossed) {
       logger.warn("PixTaffy provider spend warning", { provider, thresholdUsd: threshold, totalUsd: total });
@@ -172,7 +172,7 @@ export async function recordSpend(
 }
 
 export async function recordSpendWithRetry(
-  provider: "gemini",
+  provider: "gemini" | "gemini_image",
   costUsd: number,
   modelOrAction: string,
   reservedCostUsd: number,
@@ -216,7 +216,7 @@ export async function markAssistDeliveryFailed(
 const disabledModelRef = (modelId: string) =>
   db().doc(`paidAiDisabledModels/${createHash("sha256").update(modelId).digest("hex")}`);
 
-async function assertModelEnabled(modelId: string): Promise<void> {
+export async function assertModelEnabled(modelId: string): Promise<void> {
   const snap = await disabledModelRef(modelId).get();
   if (snap.data()?.disabled === true) {
     throw new HttpsError("failed-precondition", "This model is temporarily BYOK-only while its price is reviewed.");

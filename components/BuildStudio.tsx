@@ -1,3 +1,4 @@
+import { buildStepsFromLayerSet } from '../services/creativeActionService';
 import { FOCUS_RING } from '../utils/focusRing';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Tip } from './settings/Tip';
@@ -1841,6 +1842,16 @@ export const BuildStudio: React.FC<BuildStudioProps> = ({ generation, version, o
       setNaming(false);
     }
   };
+  const handleUseLayers = async () => {
+    if (!version.layers) return;
+    try {
+      const { steps, skipped } = await buildStepsFromLayerSet(generation.id, version.id, version.layers);
+      pushHistory(build.steps);
+      setBuild(b => ({ ...b, steps }));
+      setStatus(`${steps.length} layer steps added.${skipped ? ` ${skipped} empty layers skipped.` : ''} ⌘Z restores.`);
+    } catch { setStatus('Layers could not load. Check your network or VPN and retry.'); }
+  };
+
   const handleAutoSelect = async () => {
     if (!image || autoSelecting) return;
     if (!userId) {
@@ -2527,6 +2538,10 @@ export const BuildStudio: React.FC<BuildStudioProps> = ({ generation, version, o
             </div>
             <div className="flex-1 min-h-0 overflow-y-auto">
               <div className="flex items-center justify-between px-3 pt-3 pb-1.5">
+                {version.layers && <button type="button" className={`relative min-h-11 shrink-0 rounded-lg px-2 text-[12px] font-semibold text-brand-teal ${FOCUS_RING}`} onClick={() => void handleUseLayers()}>
+                  Use layers as build steps
+                  <Tip title="Use layers as build steps" text="Replace frames with visible foreground layers in stack order, using their alpha bounds. Empty layers are skipped. ⌘Z restores previous steps." />
+                </button>}
                 <h3 className="text-[12px] font-bold text-slate-400 uppercase tracking-wide">Frames ({build.steps.length})</h3>
                 <div className="flex items-center gap-1">
                   {build.steps.length > 0 && build.steps.some((s) => !s.label) && (

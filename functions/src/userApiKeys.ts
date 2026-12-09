@@ -81,14 +81,14 @@ function slotOf(value: unknown): string {
 export function requireAppCheck(enforce: boolean, app: unknown): void {
   if (enforce && app === undefined) throw new HttpsError('failed-precondition', 'App Check required.');
 }
-async function guard(request: CallableRequest, bucket?: 'userkey-manage' | 'userkey-generate'): Promise<void> {
+export async function guard(request: CallableRequest, bucket?: 'userkey-manage' | 'userkey-generate'): Promise<void> {
   const uid = authenticated(request);
   requireAppCheck(await namedFlagEnabled('enforceAppCheckUserKeys', request.auth), request.app);
   if (bucket && await namedFlagEnabled('rateLimitUserKeys', request.auth)) {
     await enforceRateLimit(uid, bucket, bucket === 'userkey-generate' ? { perHour: 20, perDay: 100 } : { perMinute: 30, perDay: 300 });
   }
 }
-async function enabled(request: CallableRequest, bucket: 'userkey-manage' | 'userkey-generate' = 'userkey-manage', guarded = false): Promise<string> {
+export async function enabled(request: CallableRequest, bucket: 'userkey-manage' | 'userkey-generate' = 'userkey-manage', guarded = false): Promise<string> {
   const uid = authenticated(request);
   if (!guarded) await guard(request, bucket);
   if (!await userKeysMode(request.auth)) throw new HttpsError('failed-precondition', 'server-side keys are not enabled for this account');

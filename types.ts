@@ -88,9 +88,10 @@ export interface GenerationHistoryItem extends GeneratedImage {
   modelId?: string;
 }
 
-export type VersionType = 'generation' | 'refinement';
+export type VersionType = 'generation' | 'refinement' | 'layers';
 
 export interface GenerationVersion {
+  layers?: GenerationLayerSet;
   id: string;
   number: number;
   label: string;
@@ -505,3 +506,24 @@ export interface Team {
 
 // Deprecated: CatalogItem is no longer needed as resources are self-contained
 // export interface CatalogItem { ... }
+
+export type CreativeActionKind = 'split_layers';
+export type CreativeActionRoute = 'credits' | 'key';
+export interface CreativeActionRequest {
+  kind: CreativeActionKind; route: CreativeActionRoute; idempotencyKey: string; generationId: string; versionId: string;
+  source: { base64Data: string; mimeType: string };
+  params: { layerCount: number; imageSize: '1K' | '2K' };
+}
+export interface CreativeActionOutput {
+  index: number; imageUrl: string; storagePath: string; width: number; height: number; mimeType: 'image/png';
+}
+export interface CreativeActionResult {
+  kind: CreativeActionKind; modelId: 'gemini-nano-banana-3'; outputs: CreativeActionOutput[];
+  milliCreditsCharged?: number; balanceMilliCredits?: number; providerImageCount: number;
+}
+export interface GenerationLayer extends CreativeActionOutput {
+  id: string; name: string; order: number; visible: boolean; role: 'background' | 'foreground';
+}
+export interface GenerationLayerSet {
+  layers: GenerationLayer[]; sourceWidth: number; sourceHeight: number; createdAt: number;
+}
